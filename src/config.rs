@@ -2,6 +2,9 @@ use crate::AppResult;
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 pub enum Command {
     Serve,
+    Web {
+        port: u16,
+    },
     Doctor,
     Schema,
     Reindex,
@@ -75,6 +78,7 @@ impl Config {
                     | "--task"
                     | "--to"
                     | "--reason"
+                    | "--port"
             ) {
                 return Err(format!("未知参数：{flag}").into());
             }
@@ -108,6 +112,19 @@ impl Config {
             .or_else(|| std::env::var_os("RETENIXA_BINDING_FILE").map(PathBuf::from));
         let command = match verb {
             "serve" => Command::Serve,
+            "web" => Command::Web {
+                port: values
+                    .remove("--port")
+                    .map(|value| {
+                        value
+                            .into_string()
+                            .map_err(|_| "端口必须是数字")?
+                            .parse::<u16>()
+                            .map_err(|_| "端口必须在 0–65535 之间")
+                    })
+                    .transpose()?
+                    .unwrap_or(0),
+            },
             "doctor" => Command::Doctor,
             "schema" => Command::Schema,
             "reindex" => Command::Reindex,

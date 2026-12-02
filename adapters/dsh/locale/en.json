@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Retenixa",
+    "description": "Local SQLite project memory service for DeepSeek Harness: resume task checkpoints across sessions and Git worktrees, search versioned knowledge and failed attempts, and follow each session's working directory with persistent workflow bindings. Directory switching is blocked while the previous directory has unresolved requests—return there to resolve them via pending_requests / retry_request first. After enabling the Retenixa component, fill in and save absolute paths in the plugin detail page for \"Retenixa 可执行文件\" (executable) and, when empty, \"共享数据目录\" (shared data directory)."
+  }
+}

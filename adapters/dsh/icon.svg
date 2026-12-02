@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="retenixa-back-grad" x1="10.5" y1="5.5" x2="30.5" y2="25.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94d1b3"/>
+      <stop offset="100%" stop-color="#62ad88"/>
+    </linearGradient>
+    <linearGradient id="retenixa-front-grad" x1="5.5" y1="10.5" x2="25.5" y2="30.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#52a47a"/>
+      <stop offset="100%" stop-color="#326e52"/>
+    </linearGradient>
+    <linearGradient id="retenixa-pin-grad" x1="19.8" y1="10.5" x2="19.8" y2="18.1" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f3c674"/>
+      <stop offset="100%" stop-color="#d48c37"/>
+    </linearGradient>
+    <mask id="retenixa-back-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
+      <rect width="36" height="36" fill="#ffffff"/>
+      <path d="M8.7 10.5H22.3A3.2 3.2 0 0 1 25.5 13.7V28.9A1.6 1.6 0 0 1 23.9 30.5H8.7A3.2 3.2 0 0 1 5.5 27.3V13.7A3.2 3.2 0 0 1 8.7 10.5Z" fill="#000000" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+    </mask>
+    <mask id="retenixa-front-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
+      <rect width="36" height="36" fill="#ffffff"/>
+      <path d="M11.2 16.2V24.8H19.8" stroke="#000000" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="11.2" cy="16.2" r="2.1" fill="#000000"/>
+      <circle cx="11.2" cy="24.8" r="2.1" fill="#000000"/>
+      <circle cx="19.8" cy="24.8" r="2.1" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect x="10.5" y="5.5" width="20" height="20" rx="3.2" fill="url(#retenixa-back-grad)" mask="url(#retenixa-back-mask)"/>
+  <path d="M8.7 10.5H22.3A3.2 3.2 0 0 1 25.5 13.7V28.9A1.6 1.6 0 0 1 23.9 30.5H8.7A3.2 3.2 0 0 1 5.5 27.3V13.7A3.2 3.2 0 0 1 8.7 10.5Z" fill="url(#retenixa-front-grad)" mask="url(#retenixa-front-mask)"/>
+  <path d="M17.6 10.5H22V18.1L19.8 16.2L17.6 18.1Z" fill="url(#retenixa-pin-grad)"/>
+</svg>

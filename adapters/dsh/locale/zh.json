@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Retenixa",
+    "description": "基于本地 SQLite 的项目记忆服务：跨会话与多 Git worktree 接续任务检查点、检索版本化知识与失败经验，自动跟随当前工作目录并维护持久工作流绑定。原目录存在结果未知的请求时将阻止切换，需返回原目录通过 pending_requests / retry_request 核查后再切换；启用 Retenixa 组件后，请在插件详情页填写并保存「Retenixa 可执行文件」的绝对路径（若「共享数据目录」为空也须填入绝对路径）。"
+  }
+}

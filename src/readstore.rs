@@ -102,6 +102,7 @@ pub(crate) struct ListQuery {
     pub workspace_id: String,
     pub parent_id: String,
     pub history: bool,
+    pub sort: String,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
 }
@@ -109,12 +110,20 @@ pub(crate) struct ListQuery {
 #[serde(deny_unknown_fields)]
 struct Cursor {
     filter: String,
+    saved_at: String,
     project: String,
     id: String,
     revision: i64,
 }
 impl ListQuery {
-    fn page(&self) -> Result<(usize, String, Cursor)> {
+    fn normalized_sort(&self) -> Result<&'static str> {
+        match self.sort.as_str() {
+            "" | "recent" => Ok("recent"),
+            "id" => Ok("id"),
+            _ => Err(DomainError::invalid("未知排序方式")),
+        }
+    }
+    fn page(&self) -> Result<(usize, String, Option<Cursor>)> {
         let limit = self.limit.unwrap_or(50);
         if !(1..=100).contains(&limit) || self.q.len() > 4096 {
             return Err(DomainError::invalid(
@@ -126,7 +135,9 @@ impl ListQuery {
                 return Err(DomainError::invalid("标识符过长"));
             }
         }
+        let sort = self.normalized_sort()?;
         let mut filter = self.clone();
+        filter.sort = sort.into();
         filter.cursor = None;
         let filter = util::hash(&serde_json::to_string(&filter)?);
         let after = match &self.cursor {
@@ -134,19 +145,15 @@ impl ListQuery {
                 let cursor: Cursor = serde_json::from_value(util::decode_cursor(raw)?)?;
                 if cursor.filter != filter
                     || cursor.revision < 0
+                    || cursor.saved_at.len() > 64
                     || cursor.project.len() > 128
                     || cursor.id.len() > 128
                 {
                     return Err(DomainError::invalid("分页游标与当前查询不匹配"));
                 }
-                cursor
+                Some(cursor)
             }
-            None => Cursor {
-                filter: filter.clone(),
-                project: String::new(),
-                id: String::new(),
-                revision: i64::MAX,
-            },
+            None => None,
         };
         Ok((limit, filter, after))
     }
@@ -158,6 +165,7 @@ fn page(mut items: Vec<Value>, limit: usize, filter: String) -> Result<Value> {
         let last = items.last().expect("非空分页");
         Some(util::cursor(&serde_json::to_value(Cursor {
             filter,
+            saved_at: last["sort_at"].as_str().unwrap_or("").into(),
             project: last["project_id"].as_str().unwrap_or("").into(),
             id: last
                 .get("order_id")
@@ -170,15 +178,140 @@ fn page(mut items: Vec<Value>, limit: usize, filter: String) -> Result<Value> {
     } else {
         None
     };
-    Ok(json!({"items":items,"has_more":has_more,"next_cursor":next}))
+    for item in &mut items {
+        if let Some(map) = item.as_object_mut() {
+            map.remove("sort_at");
+            map.remove("match_source");
+        }
+    }
+    Ok(json!({"items": items, "has_more": has_more, "next_cursor": next}))
+}
+
+fn clean_fs_path(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let stripped = if let Some(unc) = normalized.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else {
+        normalized
+            .strip_prefix("//?/")
+            .unwrap_or(&normalized)
+            .to_owned()
+    };
+    let trimmed = stripped.trim_end_matches('/');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    }
+}
+fn clean_location_key(identity_key: &str) -> (&'static str, String) {
+    if let Some(raw) = identity_key.strip_prefix("git:") {
+        let cleaned = clean_fs_path(raw);
+        let repo = cleaned.strip_suffix("/.git").unwrap_or(&cleaned);
+        ("git", repo.to_owned())
+    } else if let Some(raw) = identity_key.strip_prefix("path:") {
+        ("path", clean_fs_path(raw))
+    } else {
+        ("other", clean_fs_path(identity_key))
+    }
+}
+fn project_name_from_path(path: &str, fallback: &str) -> String {
+    for marker in ["/.agents/worktrees/", "/worktrees/"] {
+        if let Some((repo, wt)) = path.rsplit_once(marker) {
+            let repo_name = repo.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
+            let wt_name = wt.split('/').find(|s| !s.is_empty()).unwrap_or("");
+            if !repo_name.is_empty() && !wt_name.is_empty() {
+                return format!("{repo_name} / {wt_name}");
+            }
+        }
+    }
+    let name = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
+    if name.is_empty() {
+        fallback.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() || path.len() < prefix.len() || !path.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    let (head, tail) = path.split_at(prefix.len());
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    if tail.is_empty() {
+        Some("")
+    } else {
+        tail.strip_prefix('/')
+    }
+}
+fn workspace_label(display_root: &str, project_location: &str, project_name: &str) -> String {
+    if let Some(rel) = strip_path_prefix(display_root, project_location) {
+        if rel.is_empty() {
+            return format!("{project_name}（主工作区）");
+        }
+        if let Some(wt) = rel
+            .strip_prefix(".agents/worktrees/")
+            .or_else(|| rel.strip_prefix("worktrees/"))
+            && !wt.is_empty()
+        {
+            return format!("worktree / {wt}");
+        }
+        return rel.to_owned();
+    }
+    let parts: Vec<&str> = display_root.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        display_root.to_owned()
+    }
 }
 
 pub(crate) fn projects(conn: &Connection, query: &ListQuery) -> Result<Value> {
     let (limit, filter, after) = query.page()?;
+    let (has_cursor, after_at, after_id) = match &after {
+        Some(c) => (1_i64, c.saved_at.as_str(), c.id.as_str()),
+        None => (0_i64, "", ""),
+    };
     let mut items = rows(
         conn,
-        "SELECT p.id,p.id AS project_id,0 AS revision,p.created_at,        (SELECT count(*) FROM workspaces w WHERE w.project_id=p.id) AS workspace_count,        (SELECT count(*) FROM tasks t WHERE t.project_id=p.id) AS task_count,        (SELECT max(created_at) FROM checkpoints c WHERE c.project_id=p.id) AS latest_checkpoint_at         FROM projects p WHERE p.id>?1         AND NOT EXISTS(SELECT 1 FROM project_merges m WHERE m.source_project_id=p.id)         AND (?2='' OR instr(lower(p.id),lower(?2))>0 OR EXISTS(        SELECT 1 FROM project_locations l WHERE l.project_id=p.id AND instr(lower(l.identity_key),lower(?2))>0))         ORDER BY p.id LIMIT ?3",
-        params![after.id, query.q, (limit + 1) as i64],
+        "WITH proj AS (
+            SELECT
+                p.id,
+                p.id AS project_id,
+                0 AS revision,
+                p.created_at,
+                (SELECT count(*) FROM workspaces w WHERE w.project_id = p.id) AS workspace_count,
+                (SELECT count(*) FROM tasks t WHERE t.project_id = p.id) AS task_count,
+                (SELECT max(created_at) FROM checkpoints c WHERE c.project_id = p.id) AS latest_checkpoint_at
+            FROM projects p
+            WHERE NOT EXISTS(SELECT 1 FROM project_merges m WHERE m.source_project_id = p.id)
+              AND (
+                  ?1 = ''
+                  OR instr(lower(p.id), lower(?1)) > 0
+                  OR EXISTS(
+                      SELECT 1 FROM project_locations l
+                      WHERE l.project_id = p.id
+                        AND instr(lower(replace(l.identity_key, char(92), '/')), lower(replace(?1, char(92), '/'))) > 0
+                  )
+              )
+        ),
+        ordered AS (
+            SELECT
+                *,
+                CASE
+                    WHEN latest_checkpoint_at IS NOT NULL AND latest_checkpoint_at > created_at
+                    THEN latest_checkpoint_at
+                    ELSE created_at
+                END AS sort_at
+            FROM proj
+        )
+        SELECT * FROM ordered
+        WHERE (?2 = 0 OR sort_at < ?3 OR (sort_at = ?3 AND id > ?4))
+        ORDER BY sort_at DESC, id ASC
+        LIMIT ?5",
+        params![query.q, has_cursor, after_at, after_id, (limit + 1) as i64],
     )?;
     for item in &mut items {
         add_locations(conn, item)?;
@@ -186,30 +319,24 @@ pub(crate) fn projects(conn: &Connection, query: &ListQuery) -> Result<Value> {
     page(items, limit, filter)
 }
 fn add_locations(conn: &Connection, item: &mut Value) -> Result<()> {
-    let locations = rows(
+    let mut locations = rows(
         conn,
         "SELECT identity_key FROM project_locations WHERE project_id=?1 ORDER BY CASE WHEN identity_key LIKE 'git:%' THEN 0 ELSE 1 END,identity_key",
         params![item["id"].as_str()],
     )?;
-    let location = locations
+    for loc in &mut locations {
+        let key = loc["identity_key"].as_str().unwrap_or("");
+        let (kind, path) = clean_location_key(key);
+        loc["kind"] = json!(kind);
+        loc["path"] = json!(path);
+    }
+    let path = locations
         .first()
-        .and_then(|v| v["identity_key"].as_str())
-        .unwrap_or("");
-    let path = location
-        .strip_prefix("git:")
-        .or_else(|| location.strip_prefix("path:"))
-        .unwrap_or(location)
-        .replace('\\', "/");
-    // 项目身份使用 Windows 扩展长度路径，显示时去掉 //?/ 前缀。
-    let path = path.strip_prefix("//?/").unwrap_or(&path);
-    let path = path.trim_end_matches('/');
-    let path = path.strip_suffix("/.git").unwrap_or(path);
-    let name = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
-    item["name"] = json!(if name.is_empty() {
-        item["id"].as_str().unwrap_or("")
-    } else {
-        name
-    });
+        .and_then(|v| v["path"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let fallback = item["id"].as_str().unwrap_or("");
+    item["name"] = json!(project_name_from_path(&path, fallback));
     item["location"] = json!(path);
     item["locations"] = json!(locations);
     Ok(())
@@ -221,19 +348,30 @@ pub(crate) fn project(conn: &Connection, id: &str) -> Result<Value> {
         params![id],
     )?;
     add_locations(conn, &mut item)?;
-    item["workspaces"] = json!(rows(
+    let project_location = item["location"].as_str().unwrap_or("").to_owned();
+    let project_name = item["name"].as_str().unwrap_or("").to_owned();
+    let mut workspaces = rows(
         conn,
         "SELECT id,root,identity_key FROM workspaces WHERE project_id=?1 ORDER BY root,id",
-        params![id]
-    )?);
+        params![id],
+    )?;
+    for ws in &mut workspaces {
+        let display_root = clean_fs_path(ws["root"].as_str().unwrap_or(""));
+        let label = workspace_label(&display_root, &project_location, &project_name);
+        ws["display_root"] = json!(display_root);
+        ws["label"] = json!(label);
+    }
+    item["workspaces"] = json!(workspaces);
     // project-merge 保留来源项目的空壳；直接访问时给出合并去向。
-    item["merged_into"] = json!(rows(
-        conn,
-        "SELECT target_project_id,merged_at FROM project_merges WHERE source_project_id=?1 ORDER BY merged_at DESC LIMIT 1",
-        params![id]
-    )?
-    .into_iter()
-    .next());
+    item["merged_into"] = json!(
+        rows(
+            conn,
+            "SELECT target_project_id,merged_at FROM project_merges WHERE source_project_id=?1 ORDER BY merged_at DESC LIMIT 1",
+            params![id]
+        )?
+        .into_iter()
+        .next()
+    );
     item["task_statuses"] = json!(rows(
         conn,
         "SELECT status,count(*) AS count FROM tasks WHERE project_id=?1 GROUP BY status ORDER BY status",
@@ -242,48 +380,285 @@ pub(crate) fn project(conn: &Connection, id: &str) -> Result<Value> {
     Ok(item)
 }
 
+fn collapse_ws(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(512));
+    let mut prev_space = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    let hay = haystack.as_bytes();
+    let ndl = needle.as_bytes();
+    for (idx, _) in haystack.char_indices() {
+        let end = idx + ndl.len();
+        if end > hay.len() {
+            break;
+        }
+        if haystack.is_char_boundary(end) && hay[idx..end].eq_ignore_ascii_case(ndl) {
+            return Some((idx, end));
+        }
+    }
+    None
+}
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut iter = text.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        match iter.next() {
+            Some(ch) => out.push(ch),
+            None => return out,
+        }
+    }
+    if iter.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+fn snippet_around(
+    text: &str,
+    needle: &str,
+    before_chars: usize,
+    total_chars: usize,
+) -> Option<String> {
+    let clean = collapse_ws(text);
+    let clean_needle = collapse_ws(needle);
+    let (target, start_byte, end_byte) = if let Some((s, e)) = find_ascii_ci(&clean, &clean_needle)
+    {
+        (clean.as_str(), s, e)
+    } else if let Some((s, e)) = find_ascii_ci(text, needle) {
+        (text, s, e)
+    } else {
+        return None;
+    };
+    let chars: Vec<char> = target.chars().collect();
+    if chars.len() <= total_chars {
+        return Some(target.to_owned());
+    }
+    let match_start = target[..start_byte].chars().count();
+    let match_end = target[..end_byte].chars().count();
+    let mut win_start = match_start.saturating_sub(before_chars);
+    let mut win_end = (win_start + total_chars).min(chars.len());
+    if win_end < match_end {
+        win_end = match_end.min(match_start + total_chars).min(chars.len());
+    }
+    if win_end - win_start < total_chars && win_start > 0 {
+        win_start = win_end.saturating_sub(total_chars);
+    }
+    let mut out = String::new();
+    if win_start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[win_start..win_end]);
+    if win_end < chars.len() {
+        out.push('…');
+    }
+    Some(out)
+}
+fn apply_search_snippets(items: &mut [Value], query: &str) {
+    for item in items {
+        let title = item["title"].as_str().unwrap_or("");
+        let preview = item["preview"].as_str().unwrap_or("");
+        let match_source = item["match_source"].as_str().unwrap_or("");
+        let next_preview = if let Some(s) = snippet_around(preview, query, 48, 200) {
+            s
+        } else if find_ascii_ci(title, query).is_some() {
+            truncate_chars(&collapse_ws(preview), 200)
+        } else if let Some(s) = snippet_around(match_source, query, 48, 200) {
+            s
+        } else {
+            truncate_chars(&collapse_ws(preview), 200)
+        };
+        item["preview"] = json!(next_preview);
+    }
+}
+
 pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
     let (limit, filter, after) = query.page()?;
-    let base = match query.kind.as_str() {
-        "tasks" => {
-            "SELECT t.project_id,t.id,0 AS revision,t.goal AS title,t.scope AS preview,t.status,t.workspace_id,'' AS parent_id,            (SELECT max(c.created_at) FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id) AS saved_at,            t.goal||' '||t.scope AS search_text FROM tasks t"
-        }
-        "checkpoints" => {
-            "SELECT c.project_id,c.id,c.sequence AS revision,coalesce(json_extract(c.snapshot_json,'$.goal'),'检查点') AS title,            coalesce(json_extract(c.snapshot_json,'$.stage'),'') AS preview,coalesce(json_extract(c.snapshot_json,'$.stage'),'') AS status,            coalesce(json_extract(c.snapshot_json,'$.workspace.workspace_id'),'') AS workspace_id,c.task_id AS parent_id,c.created_at AS saved_at,            coalesce((SELECT group_concat(atom,' ') FROM json_tree(c.snapshot_json) WHERE atom IS NOT NULL),'')||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(c.service_observation_json) WHERE atom IS NOT NULL),'') AS search_text FROM checkpoints c"
-        }
-        "knowledge" => {
-            "SELECT k.project_id,k.id,v.revision,k.key AS title,coalesce(v.claim,'正文已清除') AS preview,v.status,            coalesce(json_extract(k.scope_json,'$.workspace_id'),'') AS workspace_id,k.id AS parent_id,v.created_at AS saved_at,            k.key||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(k.scope_json) WHERE atom IS NOT NULL),'')||' '||coalesce(v.claim,'')||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(v.metadata_json) WHERE atom IS NOT NULL),'') AS search_text             FROM knowledge k JOIN knowledge_revisions v ON v.project_id=k.project_id AND v.id=k.id             WHERE (?10 OR v.revision=k.current_revision)"
-        }
-        "evidence" => {
-            "SELECT e.project_id,e.id,e.revision,coalesce(json_extract(e.source_json,'$.source'),e.id) AS title,            coalesce(e.observation,'正文已清除') AS preview,CASE WHEN e.observation IS NULL THEN 'purged' ELSE 'available' END AS status,            '' AS workspace_id,e.id AS parent_id,NULL AS saved_at,coalesce((SELECT group_concat(atom,' ') FROM json_tree(e.source_json) WHERE atom IS NOT NULL),'')||' '||coalesce(e.observation,'') AS search_text FROM evidence e"
-        }
-        _ => return Err(DomainError::invalid("未知记录类型")),
-    };
+    let sort = query.normalized_sort()?;
     if (!query.status.is_empty()
         && !matches!(query.kind.as_str(), "tasks" | "knowledge" | "evidence"))
         || (!query.workspace_id.is_empty() && query.kind == "evidence")
     {
         return Err(DomainError::invalid("该记录类型不支持此筛选"));
     }
-    let sql = format!(
-        "WITH source AS ({base}), records AS (SELECT *,CASE WHEN ?5<>'' THEN parent_id ELSE id END AS order_id FROM source) SELECT project_id,id,revision,order_id,title,substr(preview,1,240) AS preview,status,workspace_id,parent_id,saved_at FROM records         WHERE (?1='' OR project_id=?1) AND (?2='' OR instr(lower(search_text),lower(?2))>0)         AND (?3='' OR status=?3) AND (?4='' OR workspace_id=?4) AND (?5='' OR parent_id=?5)         AND (project_id>?6 OR (project_id=?6 AND order_id>?7) OR (project_id=?6 AND order_id=?7 AND revision<?8))         AND (?10 OR 1) ORDER BY project_id,order_id,revision DESC LIMIT ?9"
-    );
-    let items = rows(
-        conn,
-        &sql,
-        params![
-            query.project_id,
-            query.q,
-            query.status,
-            query.workspace_id,
-            query.parent_id,
-            after.project,
-            after.id,
-            after.revision,
-            (limit + 1) as i64,
-            query.history
-        ],
-    )?;
+    let searching = !query.q.is_empty();
+    let base = match query.kind.as_str() {
+        "tasks" => {
+            if searching {
+                "SELECT t.project_id,t.id,0 AS revision,t.goal AS title,t.scope AS preview,t.status,t.workspace_id,'' AS parent_id,\
+                (SELECT max(c.created_at) FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id) AS saved_at,\
+                t.goal||' '||t.scope AS search_text FROM tasks t"
+            } else {
+                "SELECT t.project_id,t.id,0 AS revision,t.goal AS title,substr(t.scope,1,240) AS preview,t.status,t.workspace_id,'' AS parent_id,\
+                (SELECT max(c.created_at) FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id) AS saved_at,\
+                '' AS search_text FROM tasks t"
+            }
+        }
+        "checkpoints" => {
+            if searching {
+                "SELECT c.project_id,c.id,c.sequence AS revision,coalesce(json_extract(c.snapshot_json,'$.goal'),'检查点') AS title,\
+                CASE \
+                    WHEN coalesce(json_extract(c.snapshot_json,'$.next_steps[0]'),'')<>'' THEN '下一步：'||json_extract(c.snapshot_json,'$.next_steps[0]') \
+                    WHEN coalesce(json_extract(c.snapshot_json,'$.progress[#-1].description'),'')<>'' THEN '进展：'||json_extract(c.snapshot_json,'$.progress[#-1].description') \
+                    WHEN coalesce(json_extract(c.snapshot_json,'$.blockers[0]'),'')<>'' THEN '阻碍：'||json_extract(c.snapshot_json,'$.blockers[0]') \
+                    ELSE coalesce(json_extract(c.snapshot_json,'$.scope'),'') \
+                END AS preview,\
+                coalesce(json_extract(c.snapshot_json,'$.stage'),'') AS status,\
+                coalesce(json_extract(c.snapshot_json,'$.workspace.workspace_id'),'') AS workspace_id,c.task_id AS parent_id,c.created_at AS saved_at,\
+                coalesce((SELECT group_concat(atom,' ') FROM json_tree(c.snapshot_json) WHERE atom IS NOT NULL),'')||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(c.service_observation_json) WHERE atom IS NOT NULL),'') AS search_text \
+                FROM checkpoints c"
+            } else {
+                "SELECT c.project_id,c.id,c.sequence AS revision,coalesce(json_extract(c.snapshot_json,'$.goal'),'检查点') AS title,\
+                substr(CASE \
+                    WHEN coalesce(json_extract(c.snapshot_json,'$.next_steps[0]'),'')<>'' THEN '下一步：'||json_extract(c.snapshot_json,'$.next_steps[0]') \
+                    WHEN coalesce(json_extract(c.snapshot_json,'$.progress[#-1].description'),'')<>'' THEN '进展：'||json_extract(c.snapshot_json,'$.progress[#-1].description') \
+                    WHEN coalesce(json_extract(c.snapshot_json,'$.blockers[0]'),'')<>'' THEN '阻碍：'||json_extract(c.snapshot_json,'$.blockers[0]') \
+                    ELSE coalesce(json_extract(c.snapshot_json,'$.scope'),'') \
+                END,1,240) AS preview,\
+                coalesce(json_extract(c.snapshot_json,'$.stage'),'') AS status,\
+                coalesce(json_extract(c.snapshot_json,'$.workspace.workspace_id'),'') AS workspace_id,c.task_id AS parent_id,c.created_at AS saved_at,\
+                '' AS search_text FROM checkpoints c"
+            }
+        }
+        "knowledge" => {
+            if searching {
+                if query.history {
+                    "SELECT k.project_id,k.id,v.revision,k.key AS title,coalesce(v.claim,'正文已清除') AS preview,v.status,\
+                    coalesce(json_extract(k.scope_json,'$.workspace_id'),'') AS workspace_id,k.id AS parent_id,v.created_at AS saved_at,\
+                    k.key||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(k.scope_json) WHERE atom IS NOT NULL),'')||' '||coalesce(v.claim,'')||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(v.metadata_json) WHERE atom IS NOT NULL),'') AS search_text \
+                    FROM knowledge k JOIN knowledge_revisions v ON v.project_id=k.project_id AND v.id=k.id"
+                } else {
+                    "SELECT k.project_id,k.id,v.revision,k.key AS title,coalesce(v.claim,'正文已清除') AS preview,v.status,\
+                    coalesce(json_extract(k.scope_json,'$.workspace_id'),'') AS workspace_id,k.id AS parent_id,v.created_at AS saved_at,\
+                    k.key||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(k.scope_json) WHERE atom IS NOT NULL),'')||' '||coalesce(v.claim,'')||' '||coalesce((SELECT group_concat(atom,' ') FROM json_tree(v.metadata_json) WHERE atom IS NOT NULL),'') AS search_text \
+                    FROM knowledge k JOIN knowledge_revisions v ON v.project_id=k.project_id AND v.id=k.id AND v.revision=k.current_revision"
+                }
+            } else if query.history {
+                "SELECT k.project_id,k.id,v.revision,k.key AS title,substr(coalesce(v.claim,'正文已清除'),1,240) AS preview,v.status,\
+                coalesce(json_extract(k.scope_json,'$.workspace_id'),'') AS workspace_id,k.id AS parent_id,v.created_at AS saved_at,\
+                '' AS search_text \
+                FROM knowledge k JOIN knowledge_revisions v ON v.project_id=k.project_id AND v.id=k.id"
+            } else {
+                "SELECT k.project_id,k.id,v.revision,k.key AS title,substr(coalesce(v.claim,'正文已清除'),1,240) AS preview,v.status,\
+                coalesce(json_extract(k.scope_json,'$.workspace_id'),'') AS workspace_id,k.id AS parent_id,v.created_at AS saved_at,\
+                '' AS search_text \
+                FROM knowledge k JOIN knowledge_revisions v ON v.project_id=k.project_id AND v.id=k.id AND v.revision=k.current_revision"
+            }
+        }
+        "evidence" => {
+            if searching {
+                "SELECT e.project_id,e.id,e.revision,coalesce(json_extract(e.source_json,'$.source'),e.id) AS title,\
+                coalesce(e.observation,'正文已清除') AS preview,CASE WHEN e.observation IS NULL THEN 'purged' ELSE 'available' END AS status,\
+                '' AS workspace_id,e.id AS parent_id,json_extract(e.source_json,'$.observed_at') AS saved_at,\
+                coalesce((SELECT group_concat(atom,' ') FROM json_tree(e.source_json) WHERE atom IS NOT NULL),'')||' '||coalesce(e.observation,'') AS search_text FROM evidence e"
+            } else {
+                "SELECT e.project_id,e.id,e.revision,coalesce(json_extract(e.source_json,'$.source'),e.id) AS title,\
+                substr(coalesce(e.observation,'正文已清除'),1,240) AS preview,CASE WHEN e.observation IS NULL THEN 'purged' ELSE 'available' END AS status,\
+                '' AS workspace_id,e.id AS parent_id,json_extract(e.source_json,'$.observed_at') AS saved_at,\
+                '' AS search_text FROM evidence e"
+            }
+        }
+        _ => return Err(DomainError::invalid("未知记录类型")),
+    };
+
+    let recent_mode = query.parent_id.is_empty() && sort == "recent";
+    let (has_cursor, after_at, after_project, after_id, after_rev) = match &after {
+        Some(c) => (
+            1_i64,
+            c.saved_at.as_str(),
+            c.project.as_str(),
+            c.id.as_str(),
+            c.revision,
+        ),
+        None => (0_i64, "", "", "", 0_i64),
+    };
+    let search_clause = if searching {
+        "AND instr(lower(search_text), lower(?2)) > 0"
+    } else {
+        "AND ?2 = ''"
+    };
+
+    let mut items = if recent_mode {
+        let sql = format!(
+            "WITH source AS ({base}), records AS (\
+                SELECT *, id AS order_id, coalesce(saved_at, '') AS sort_at FROM source\
+            ) \
+            SELECT project_id,id,revision,order_id,sort_at,title,preview,search_text AS match_source,status,workspace_id,parent_id,saved_at \
+            FROM records \
+            WHERE (?1='' OR project_id=?1) {search_clause} \
+              AND (?3='' OR status=?3) AND (?4='' OR workspace_id=?4) AND (?5='' OR parent_id=?5) \
+              AND (?6=0 OR sort_at<?7 OR (sort_at=?7 AND project_id>?8) OR (sort_at=?7 AND project_id=?8 AND order_id>?9) OR (sort_at=?7 AND project_id=?8 AND order_id=?9 AND revision<?10)) \
+            ORDER BY sort_at DESC, project_id ASC, order_id ASC, revision DESC \
+            LIMIT ?11"
+        );
+        rows(
+            conn,
+            &sql,
+            params![
+                query.project_id,
+                query.q,
+                query.status,
+                query.workspace_id,
+                query.parent_id,
+                has_cursor,
+                after_at,
+                after_project,
+                after_id,
+                after_rev,
+                (limit + 1) as i64,
+            ],
+        )?
+    } else {
+        let sql = format!(
+            "WITH source AS ({base}), records AS (\
+                SELECT *, CASE WHEN ?5<>'' THEN parent_id ELSE id END AS order_id, '' AS sort_at FROM source\
+            ) \
+            SELECT project_id,id,revision,order_id,sort_at,title,preview,search_text AS match_source,status,workspace_id,parent_id,saved_at \
+            FROM records \
+            WHERE (?1='' OR project_id=?1) {search_clause} \
+              AND (?3='' OR status=?3) AND (?4='' OR workspace_id=?4) AND (?5='' OR parent_id=?5) \
+              AND (?6=0 OR project_id>?7 OR (project_id=?7 AND order_id>?8) OR (project_id=?7 AND order_id=?8 AND revision<?9)) \
+            ORDER BY project_id ASC, order_id ASC, revision DESC \
+            LIMIT ?10"
+        );
+        rows(
+            conn,
+            &sql,
+            params![
+                query.project_id,
+                query.q,
+                query.status,
+                query.workspace_id,
+                query.parent_id,
+                has_cursor,
+                after_project,
+                after_id,
+                after_rev,
+                (limit + 1) as i64,
+            ],
+        )?
+    };
+
+    if searching {
+        let count = items.len().min(limit);
+        apply_search_snippets(&mut items[..count], &query.q);
+    }
     page(items, limit, filter)
 }
 
@@ -315,7 +690,9 @@ pub(crate) fn detail(
         )?,
         "knowledge" => one(
             conn,
-            "SELECT k.project_id,k.id,k.key,k.scope_json,k.current_revision,k.status AS current_status,v.revision,v.claim,v.status,v.content_hash,v.metadata_json,v.created_at             FROM knowledge k JOIN knowledge_revisions v ON k.project_id=v.project_id AND k.id=v.id AND v.revision=coalesce(?3,k.current_revision)             WHERE k.project_id=?1 AND k.id=?2",
+            "SELECT k.project_id,k.id,k.key,k.scope_json,k.current_revision,k.status AS current_status,v.revision,v.claim,v.status,v.content_hash,v.metadata_json,v.created_at \
+             FROM knowledge k JOIN knowledge_revisions v ON k.project_id=v.project_id AND k.id=v.id AND v.revision=coalesce(?3,k.current_revision) \
+             WHERE k.project_id=?1 AND k.id=?2",
             params![project, id, revision],
         )?,
         "evidence" => one(
@@ -368,7 +745,9 @@ pub(crate) fn detail(
 fn knowledge_refs(conn: &Connection, project: &str, checkpoint: &str) -> Result<Vec<Value>> {
     let mut refs = rows(
         conn,
-        "SELECT r.object_id,r.revision,r.ref_json,v.claim,v.content_hash,v.status AS saved_status,k.current_revision,k.status AS current_status         FROM checkpoint_knowledge_refs r LEFT JOIN knowledge_revisions v ON v.project_id=r.project_id AND v.id=r.object_id AND v.revision=r.revision         LEFT JOIN knowledge k ON k.project_id=r.project_id AND k.id=r.object_id WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
+        "SELECT r.object_id,r.revision,r.ref_json,v.claim,v.content_hash,v.status AS saved_status,k.current_revision,k.status AS current_status \
+         FROM checkpoint_knowledge_refs r LEFT JOIN knowledge_revisions v ON v.project_id=r.project_id AND v.id=r.object_id AND v.revision=r.revision \
+         LEFT JOIN knowledge k ON k.project_id=r.project_id AND k.id=r.object_id WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
         params![project, checkpoint],
     )?;
     for r in &mut refs {
@@ -404,7 +783,9 @@ fn knowledge_refs(conn: &Connection, project: &str, checkpoint: &str) -> Result<
 fn evidence_refs(conn: &Connection, project: &str, checkpoint: &str) -> Result<Vec<Value>> {
     let mut refs = rows(
         conn,
-        "SELECT r.object_id,r.revision,r.ref_json,e.content_hash,e.observation IS NULL AS purged         FROM checkpoint_evidence_refs r LEFT JOIN evidence e ON e.project_id=r.project_id AND e.id=r.object_id AND e.revision=r.revision         WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
+        "SELECT r.object_id,r.revision,r.ref_json,e.content_hash,e.observation IS NULL AS purged \
+         FROM checkpoint_evidence_refs r LEFT JOIN evidence e ON e.project_id=r.project_id AND e.id=r.object_id AND e.revision=r.revision \
+         WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
         params![project, checkpoint],
     )?;
     for r in &mut refs {

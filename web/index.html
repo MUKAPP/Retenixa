@@ -1,33 +1,117 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Retenixa · 项目记忆</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Retenixa · 项目记忆</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
 <body>
-<a class="skip" href="#records">跳转到记录列表</a>
-<div class="shell">
-<aside class="sidebar" aria-label="项目导航">
-  <a class="brand" href="/"><span class="mark" aria-hidden="true">R</span><span>Retenixa<small>项目记忆</small></span></a>
-  <div class="sidebar-heading"><span>你的项目</span><span class="pill">只读</span></div>
-  <label class="sr-only" for="project-search">搜索项目</label><input id="project-search" type="search" placeholder="搜索项目或位置…" autocomplete="off">
-  <button id="all-projects" class="project selected" type="button">全部项目</button>
-  <div id="projects" class="project-list" aria-live="polite"></div>
-  <button id="more-projects" class="subtle" hidden>加载更多项目</button>
-  <footer><span class="live-dot" aria-hidden="true"></span><span id="source-state">连接本地记忆…</span><div id="data-dir" class="data-dir"></div></footer>
-</aside>
-<main>
-  <header class="topbar"><div><p class="eyebrow">记忆浏览器</p><h1 id="project-title">全部项目</h1></div><div class="actions"><button id="refresh" class="subtle">刷新</button><button id="theme" class="subtle" aria-label="切换明暗主题">主题</button></div></header>
-  <details id="project-info" class="project-info" hidden><summary>项目位置与工作区</summary><div id="project-metadata"></div></details>
-  <div id="global-message" role="status" hidden></div>
-  <nav class="tabs" aria-label="记忆类型"><button data-kind="tasks">任务</button><button data-kind="checkpoints">检查点</button><button data-kind="knowledge">知识</button><button data-kind="evidence">证据</button></nav>
-  <form id="filters" class="filters" role="search">
-    <label class="search-field"><span class="sr-only">搜索记忆</span><input id="query" type="search" placeholder="搜索目标、正文或历史内容…" autocomplete="off"></label>
-    <label><span class="sr-only">记录状态</span><select id="status"><option value="">全部状态</option></select></label>
-    <label><span class="sr-only">工作区</span><select id="workspace"><option value="">全部工作区</option></select></label>
-    <label id="history-label" class="check" hidden><input id="history" type="checkbox">包含历史修订</label>
-  </form>
-  <div class="workspace">
-    <section id="record-panel" class="record-panel" aria-label="记录列表"><div class="list-heading"><span id="list-caption">选择记录开始阅读</span><span id="count"></span></div><div id="records" tabindex="-1" aria-live="polite"></div><button id="more" class="load-more" hidden>加载更多</button></section>
-    <section id="detail" class="detail" aria-label="记录详情" tabindex="-1"><div class="welcome"><span class="welcome-icon" aria-hidden="true">◎</span><h2>让上下文留在这里</h2><p>选择一条记忆，查看完整内容、历史版本与保存时的依据。</p></div></section>
+  <a class="skip" href="#records">跳转到记录列表</a>
+  <div class="shell">
+    <aside class="sidebar" aria-label="项目导航">
+      <a class="brand" href="/">
+        <span class="mark" aria-hidden="true">R</span>
+        <span>Retenixa<small>项目记忆</small></span>
+      </a>
+      <div class="sidebar-heading">
+        <span>项目</span>
+        <span class="pill">只读</span>
+      </div>
+      <label class="sr-only" for="project-search">搜索项目</label>
+      <input id="project-search" type="search" placeholder="搜索项目名称或路径…" autocomplete="off">
+      <button id="all-projects" class="project selected" type="button">全部项目</button>
+      <div id="projects" class="project-list" aria-live="polite"></div>
+      <button id="more-projects" class="subtle" type="button" hidden>加载更多项目</button>
+      <footer>
+        <div class="source-row">
+          <span id="live-dot" class="live-dot" aria-hidden="true"></span>
+          <span id="source-state">正在连接本地记忆…</span>
+        </div>
+        <div id="data-dir-row" class="data-dir-row" hidden>
+          <span id="data-dir" class="data-dir"></span>
+          <button id="copy-data-dir" class="icon-btn" type="button" title="复制数据目录路径" aria-label="复制数据目录路径">复制</button>
+        </div>
+      </footer>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div class="topbar-main">
+          <h1 id="project-title">全部项目</h1>
+          <div id="project-stats" class="project-stats" hidden></div>
+        </div>
+        <div class="actions">
+          <button id="refresh" class="subtle" type="button">刷新</button>
+          <button id="theme" class="subtle theme-btn" type="button" aria-pressed="false" aria-label="切换明暗主题">主题</button>
+        </div>
+      </header>
+
+      <details id="project-info" class="project-info" hidden>
+        <summary>项目位置与工作区</summary>
+        <div id="project-metadata"></div>
+      </details>
+
+      <div id="global-message" role="status" hidden></div>
+
+      <nav class="tabs" aria-label="记忆类型">
+        <button data-kind="tasks" type="button">任务</button>
+        <button data-kind="checkpoints" type="button">检查点</button>
+        <button data-kind="knowledge" type="button">知识</button>
+        <button data-kind="evidence" type="button">证据</button>
+      </nav>
+
+      <form id="filters" class="filters" role="search">
+        <label class="search-field">
+          <span class="sr-only">搜索记忆</span>
+          <input id="query" type="search" placeholder="搜索目标、正文或历史内容…" autocomplete="off">
+        </label>
+        <label>
+          <span class="sr-only">记录状态</span>
+          <select id="status">
+            <option value="">全部状态</option>
+          </select>
+        </label>
+        <label>
+          <span class="sr-only">工作区</span>
+          <select id="workspace">
+            <option value="">全部工作区</option>
+          </select>
+        </label>
+        <label id="history-label" class="check" hidden>
+          <input id="history" type="checkbox">
+          包含历史版本
+        </label>
+      </form>
+
+      <div class="workspace">
+        <section id="record-panel" class="record-panel" aria-label="记录列表">
+          <div class="list-heading">
+            <span id="count">正在准备…</span>
+            <label class="sort-control">
+              <span class="sr-only">排序方式</span>
+              <select id="sort" aria-label="排序方式">
+                <option value="recent">最近保存优先</option>
+                <option value="id">按记录 ID</option>
+              </select>
+            </label>
+          </div>
+          <div id="records" tabindex="-1" aria-live="polite"></div>
+          <button id="more" class="load-more" type="button" hidden>加载更多</button>
+        </section>
+
+        <section id="detail" class="detail" aria-label="记录详情" tabindex="-1">
+          <div class="welcome">
+            <span class="welcome-icon" aria-hidden="true">◎</span>
+            <h2>选择左侧记录查看完整内容</h2>
+            <p>可查看正文、历史版本与保存时固定的依据。</p>
+          </div>
+        </section>
+      </div>
+    </main>
   </div>
-</main>
-</div><div id="toast" role="status" hidden></div>
-</body></html>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

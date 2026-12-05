@@ -4,9 +4,303 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const {Input, Button} = require('@deepseek-ai/dsh-client-ui-primitives');
     const h = React.createElement;
+    const PANEL_ID = 'retenixa';
+    const VIEWER_BASE = './retenixa-ui/';
+    const STATUS_URL = './retenixa-ui/_dsh-status';
+    const HASH_STORAGE_KEY = 'retenixa:dsh-viewer-hash';
     const muted = {fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)'};
     const row = {display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16, padding: '16px 0', borderBottom: '0.5px solid var(--dsw-alias-border-l2)'};
     const absolute = value => /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(value);
+
+    let lastViewerLocation = {dataDir: '', hash: ''};
+    function readSavedLocation() {
+      if (lastViewerLocation.dataDir && lastViewerLocation.hash) return lastViewerLocation;
+      try {
+        const raw = sessionStorage.getItem(HASH_STORAGE_KEY);
+        if (!raw) return lastViewerLocation;
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          typeof parsed.dataDir === 'string' &&
+          parsed.dataDir &&
+          typeof parsed.hash === 'string' &&
+          parsed.hash.startsWith('#')
+        ) {
+          lastViewerLocation = {dataDir: parsed.dataDir, hash: parsed.hash};
+          return lastViewerLocation;
+        }
+      } catch {
+        // Ignore malformed legacy values or storage restrictions.
+      }
+      return lastViewerLocation;
+    }
+    function loadSavedHash(dataDir) {
+      if (typeof dataDir !== 'string' || !dataDir) return '';
+      const saved = readSavedLocation();
+      return saved.dataDir === dataDir ? saved.hash : '';
+    }
+    function saveViewerHash(dataDir, hash) {
+      const normalizedDir = typeof dataDir === 'string' ? dataDir : '';
+      const normalizedHash = typeof hash === 'string' && hash.startsWith('#') ? hash : '';
+      lastViewerLocation = normalizedDir && normalizedHash ? {dataDir: normalizedDir, hash: normalizedHash} : {dataDir: '', hash: ''};
+      try {
+        if (lastViewerLocation.dataDir && lastViewerLocation.hash) {
+          sessionStorage.setItem(HASH_STORAGE_KEY, JSON.stringify(lastViewerLocation));
+        } else {
+          sessionStorage.removeItem(HASH_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+    }
+    function isHostDarkTheme() {
+      return typeof document !== 'undefined' && document.body.hasAttribute('data-ds-dark-theme');
+    }
+    function syncIframeTheme(iframe, isDark) {
+      try {
+        const root = iframe?.contentDocument?.documentElement;
+        if (root) root.dataset.theme = isDark ? 'dark' : 'light';
+      } catch {
+        // Ignore while frame is loading or inaccessible.
+      }
+    }
+
+    function RetenixaSidebarIcon({size = 16}) {
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.35,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+        },
+        h('path', {d: 'M5.5 4.5V3.6A1.6 1.6 0 0 1 7.1 2h4.8a1.6 1.6 0 0 1 1.6 1.6v5.3a1.6 1.6 0 0 1-1.6 1.6h-.4'}),
+        h('rect', {x: 2.5, y: 4.5, width: 9, height: 9, rx: 1.6}),
+        h('path', {d: 'M7.8 4.5v3.1l1.15-.85 1.15.85V4.5'}),
+      );
+    }
+
+    function RetenixaViewerPage({form, openSettings, hasSettingsNav, subscribeTheme}) {
+      const subscribeForm = React.useCallback(listener => (form ? form.subscribe(listener) : () => {}), [form]);
+      const readForm = React.useCallback(() => (form ? form.getSnapshot() : null), [form]);
+      const formState = React.useSyncExternalStore(subscribeForm, readForm, readForm);
+      const configKey =
+        formState?.status === 'ready'
+          ? JSON.stringify([formState.value?.command ?? '', formState.value?.dataDir ?? ''])
+          : '';
+      const formDataDir = formState?.status === 'ready' ? (formState.value?.dataDir ?? '') : '';
+
+      const [view, setView] = React.useState({status: 'loading', message: ''});
+      const [attempt, setAttempt] = React.useState(0);
+      const [configRev, setConfigRev] = React.useState(0);
+      const [frameRev, setFrameRev] = React.useState(0);
+      const [iframeSrc, setIframeSrc] = React.useState(VIEWER_BASE);
+      const iframeRef = React.useRef(null);
+      const detachHashRef = React.useRef(null);
+      const activeDataDirRef = React.useRef('');
+      const prevConfigKeyRef = React.useRef('');
+
+      React.useEffect(() => {
+        if (!configKey) return;
+        const prev = prevConfigKeyRef.current;
+        prevConfigKeyRef.current = configKey;
+        if (!prev) {
+          if (activeDataDirRef.current && formDataDir !== activeDataDirRef.current) {
+            setConfigRev(n => n + 1);
+          }
+          return;
+        }
+        if (prev === configKey) return;
+        setConfigRev(n => n + 1);
+      }, [configKey, formDataDir]);
+
+      React.useEffect(() => {
+        const controller = new AbortController();
+        let active = true;
+        setView({status: 'loading', message: ''});
+        fetch(STATUS_URL, {cache: 'no-store', signal: controller.signal})
+          .then(async response => {
+            let body = null;
+            try {
+              body = await response.json();
+            } catch {
+              body = null;
+            }
+            if (!active) return;
+            if (response.status === 404) {
+              setView({
+                status: 'error',
+                message: 'Retenixa WebUI 代理尚未就绪。如果刚更新插件，请重启 DSH 使后端变更生效。',
+              });
+              return;
+            }
+            if (!response.ok) {
+              setView({
+                status: 'error',
+                message: body?.message || body?.error || `无法连接 Retenixa 查看器（HTTP ${response.status}）。`,
+              });
+              return;
+            }
+            if (body?.ok === true && body.state === 'ready') {
+              const currentDataDir = typeof body.dataDir === 'string' ? body.dataDir : '';
+              activeDataDirRef.current = currentDataDir;
+              setIframeSrc(`${VIEWER_BASE}${loadSavedHash(currentDataDir)}`);
+              setFrameRev(n => n + 1);
+              setView({status: 'ready', message: ''});
+              return;
+            }
+            setView({
+              status: body?.state === 'unconfigured' ? 'unconfigured' : 'error',
+              message: body?.message || 'Retenixa 查看器未能启动，请检查插件设置。',
+            });
+          })
+          .catch(error => {
+            if (!active || error?.name === 'AbortError') return;
+            setView({status: 'error', message: error?.message || '检查 Retenixa 查看器状态失败。'});
+          });
+        return () => {
+          active = false;
+          controller.abort();
+        };
+      }, [attempt, configRev]);
+
+      React.useEffect(() => {
+        if (view.status !== 'ready') return undefined;
+        const applyTheme = () => syncIframeTheme(iframeRef.current, isHostDarkTheme());
+        applyTheme();
+        return subscribeTheme(applyTheme);
+      }, [view.status, subscribeTheme]);
+
+      React.useLayoutEffect(
+        () => () => {
+          detachHashRef.current?.();
+          detachHashRef.current = null;
+        },
+        [],
+      );
+
+      const handleFrameLoad = React.useCallback(() => {
+        const iframe = iframeRef.current;
+        if (!iframe) return;
+        syncIframeTheme(iframe, isHostDarkTheme());
+        detachHashRef.current?.();
+        detachHashRef.current = null;
+        try {
+          const win = iframe.contentWindow;
+          if (!win) return;
+          const boundDataDir = activeDataDirRef.current;
+          const record = () => {
+            try {
+              saveViewerHash(boundDataDir, win.location.hash);
+            } catch {
+              // Ignore cross-origin or detached window errors.
+            }
+          };
+          record();
+          win.addEventListener('hashchange', record);
+          detachHashRef.current = () => {
+            record();
+            try {
+              win.removeEventListener('hashchange', record);
+            } catch {
+              // Ignore if window is already gone.
+            }
+          };
+        } catch {
+          // Ignore if frame window is inaccessible.
+        }
+      }, []);
+
+      const isDarwin = typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin';
+      const containerStyle = {
+        width: '100%',
+        height: '100%',
+        minWidth: 0,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+        paddingTop: isDarwin ? 'var(--dsh-frame-top-clearance, 0px)' : 0,
+        background: 'var(--dsw-alias-bg-base)',
+        color: 'var(--dsw-alias-label-primary)',
+      };
+
+      if (view.status === 'ready') {
+        return h(
+          'div',
+          {style: containerStyle},
+          h('iframe', {
+            key: frameRev,
+            ref: iframeRef,
+            title: 'Retenixa 项目记忆',
+            src: iframeSrc,
+            onLoad: handleFrameLoad,
+            style: {flex: 1, width: '100%', height: '100%', border: 0, display: 'block', background: 'transparent'},
+          }),
+        );
+      }
+
+      const buttonStyle = primary => ({
+        appearance: 'none',
+        border: primary ? '1px solid transparent' : '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: 8,
+        padding: '7px 14px',
+        fontSize: 13,
+        lineHeight: '20px',
+        fontWeight: 500,
+        cursor: 'pointer',
+        background: primary ? 'var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary))' : 'var(--dsw-alias-bg-layer)',
+        color: primary ? 'var(--dsw-alias-bg-base)' : 'var(--dsw-alias-label-primary)',
+      });
+
+      const canOpenSettings = hasSettingsNav();
+      return h(
+        'div',
+        {style: {...containerStyle, alignItems: 'center', justifyContent: 'center', padding: 24}},
+        view.status === 'loading'
+          ? h('p', {role: 'status', style: {margin: 0, fontSize: 13, color: 'var(--dsw-alias-label-secondary)'}}, '正在启动 Retenixa 查看器…')
+          : h(
+              'div',
+              {
+                style: {
+                  width: 'min(460px, 100%)',
+                  padding: 20,
+                  borderRadius: 12,
+                  border: '1px solid var(--dsw-alias-border-l2)',
+                  background: 'var(--dsw-alias-bg-layer)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                },
+              },
+              h(
+                'div',
+                {style: {fontSize: 15, fontWeight: 600, lineHeight: '22px'}},
+                view.status === 'unconfigured' ? '请先配置 Retenixa' : '无法打开 Retenixa 查看器',
+              ),
+              h('p', {style: {margin: 0, fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)'}}, view.message),
+              h(
+                'div',
+                {style: {display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4}},
+                canOpenSettings
+                  ? h('button', {type: 'button', style: buttonStyle(true), onClick: openSettings}, '打开 Retenixa 设置')
+                  : null,
+                h(
+                  'button',
+                  {type: 'button', style: buttonStyle(!canOpenSettings), onClick: () => setAttempt(n => n + 1)},
+                  '重试',
+                ),
+              ),
+            ),
+      );
+    }
+
     function Settings({form}) {
       const subscribe = React.useCallback(listener => form.subscribe(listener), [form]);
       const read = React.useCallback(() => form.getSnapshot(), [form]);
@@ -59,6 +353,7 @@ window.__ModuleLoader__.load({
           h(Button, {type: 'submit', disabled: disabled || draft === null}, saving ? '保存中…' : '保存设置')),
         message ? h('p', {role: 'status', style: muted}, message) : null);
     }
+
     return {
       inject: ['slots', 'configForms'],
       apply(ctx) {
@@ -66,6 +361,39 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config', key: '@retenixa/dsh-adapter',
         }, props => props?.view === 'summary' ? null : h(Settings, {form})));
+
+        const subscribeTheme = listener => {
+          const cleanups = [];
+          if (typeof ctx.on === 'function') {
+            cleanups.push(ctx.on('theme/change', listener));
+          }
+          if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.body) {
+            const observer = new MutationObserver(listener);
+            observer.observe(document.body, {attributes: true, attributeFilter: ['data-ds-dark-theme']});
+            cleanups.push(() => observer.disconnect());
+          }
+          return () => {
+            for (const dispose of cleanups) {
+              try { dispose?.(); } catch {}
+            }
+          };
+        };
+
+        const openSettings = () => ctx.get?.('pluginNavigation')?.openBundle?.('@retenixa/dsh-adapter');
+        const hasSettingsNav = () => typeof ctx.get?.('pluginNavigation')?.openBundle === 'function';
+        const MainViewer = () => h(RetenixaViewerPage, {form, openSettings, hasSettingsNav, subscribeTheme});
+
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PANEL_ID,
+          order: 30,
+          label: 'Retenixa',
+        }, RetenixaSidebarIcon));
+
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_ID,
+        }, MainViewer));
       },
     };
   },

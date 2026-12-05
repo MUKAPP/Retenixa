@@ -310,7 +310,7 @@ function filtersKey(s) {
 }
 
 function url(path, query = {}) {
-  const u = new URL(path, location.origin);
+  const u = new URL(path, document.baseURI);
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== null && value !== '') {
       u.searchParams.set(key, String(value));
@@ -320,7 +320,7 @@ function url(path, query = {}) {
 }
 
 async function api(path, query = {}, signal) {
-  const response = await fetch(url('/api/v1/' + path, query), {
+  const response = await fetch(url('api/v1/' + path, query), {
     signal,
     cache: 'no-store',
   });
@@ -1380,6 +1380,12 @@ syncThemeButton();
 const darkMedia = matchMedia('(prefers-color-scheme: dark)');
 if (darkMedia.addEventListener) {
   darkMedia.addEventListener('change', syncThemeButton);
+}
+if (typeof MutationObserver === 'function') {
+  new MutationObserver(() => syncThemeButton()).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
 }
 
 $('theme').addEventListener('click', () => {

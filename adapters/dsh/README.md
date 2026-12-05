@@ -1,6 +1,6 @@
 # Retenixa DSH 适配插件
 
-DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定、请求持久化恢复以及插件详情页可视化设置。核心 Rust MCP 服务独立运行，本插件负责自动拉起与会话级托管。
+DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定、请求持久化恢复、插件详情页可视化设置以及左侧栏内置只读记忆查看器入口。核心 Rust MCP 服务独立运行，本插件负责自动拉起与会话级托管。
 
 | 项目 | 说明 |
 | --- | --- |
@@ -87,6 +87,14 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 - **普通目录初始化 Git**：初始化后沿用原项目及该会话原有的绑定能力与待确认请求。若旧版曾为主目录与 worktree 分别建过项目，请按 [运维、迁移与发布](../../docs/OPERATIONS.md) 中的 `project-merge` 流程预演并整合（插件报错会直接给出源项目、目标项目与原因）。
 - **未确认请求保护**：原目录存在结果未知的请求时，切换目录会被拒绝；请先切回原目录，使用 `pending_requests` / `retry_request` 核查结案后再切换。
 
+### 5. 在 DSH 左侧栏打开只读记忆查看器
+
+启用插件、配置**包含 `web` 子命令的 Retenixa 核心可执行文件**（可通过 `retenixa.exe --help` 确认列出 `web`；`v0.1.10` 及更早发布包中的 `0.1.1` 二进制仅含 MCP 服务，需升级至后续发布版或从当前源码重新构建）并保存 `dataDir` 后，DSH 左侧栏会出现「**Retenixa**」入口（支持「更多」菜单固定/取消固定）：
+
+- 点击入口后在 DSH 中间主区直接打开 Retenixa 只读 WebUI，不中断当前会话，并自动同步 DSH 明暗主题、配置变更与切页前的浏览位置。
+- 后端通过 `ctx.webServer` 挂载同源鉴权代理路径 `/retenixa-ui/`（仅允许已认证的 `owner` 访问且仅开放 `GET`/`HEAD`），按需懒启动 `retenixa web --port 0 --data-dir <dataDir>`；配置变更、插件停用或空闲 10 分钟后自动退出子进程以释放只读维护锁。
+- 独立运行的 `retenixa web` 仍保持严格的防嵌入与本机来源校验不变。
+
 ## Agent 使用规则
 
 将 [AGENTS.md 规则模板](../../docs/AGENT_RULES.md) 中的**通用规则**与 **DSH 补充规则**加入目标项目的代理指令。插件仅负责工具接入与协议提示，任务阶段保存、验证归因与结案由 Agent 按规则执行。
@@ -136,8 +144,9 @@ console.log(report.status, report.root);
 
 | 文件 | 职责 |
 | --- | --- |
-| [plugin.js](plugin.js) | 插件入口：定义原生 Config 的 `volatile` 字段与 `settings` 表单接口，监听 `loader/volatile-update` 响应配置变更；支持空配置挂载并在保存后重建适配器子作用域 |
-| [client.js](client.js) | 浏览器端入口：注册公开 `plugins.bundle.config` 插槽，在统一位置渲染设置项，写入带版本检查的 `configForms`（不额外写独立配置文件） |
+| [plugin.js](plugin.js) | 插件入口：定义原生 Config 的 `volatile` 字段与 `settings` 表单接口，监听 `loader/volatile-update` 响应配置变更，并可选挂载只读查看器同源代理 |
+| [web-proxy.js](web-proxy.js) | WebUI 托管与反代：按需懒启动 `retenixa web`，在 `ctx.webServer` 上注册经 `ctx.connection.admit` 鉴权的 `/retenixa-ui` 同源代理并改写同源帧策略与旧版路径兼容 |
+| [client.js](client.js) | 浏览器端入口：注册 `plugins.bundle.config` 设置表单、`sidebar.panellist` 左侧栏入口与 `main` 主区查看器面板，负责状态引导、主题同步与浏览 hash 恢复 |
 | [index.js](index.js) | 核心适配逻辑：按 Agent 作用域注册工具，排队调用前校验会话当前目录；嵌入模式调用 `install(ctx, config, hostRequire)` 时仍支持显式 `workspacePath` |
 
 ### 关键行为约定

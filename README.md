@@ -91,7 +91,7 @@ retenixa.exe web
 retenixa.exe web --data-dir D:/Data/Retenixa --port 8765
 ```
 
-打开终端输出的完整地址。程序仅监听 `127.0.0.1`，默认自动分配可用端口；按 `Ctrl+C` 退出。界面资源内置，无需 Node.js 或 CDN，可与 MCP 服务同时运行。
+打开终端输出的完整地址。程序仅监听 `127.0.0.1`，默认自动分配可用端口；按 `Ctrl+C` 退出。界面资源内置，无需 Node.js 或 CDN，可与 MCP 服务同时运行。使用 `@retenixa/dsh-adapter` 的 DSH 用户也可直接点击左侧栏「**Retenixa**」入口在 DSH 内部打开同一只读查看器（按需启动并在空闲后自动回收）。
 
 查看器支持当前核心的 **Schema 6**，通过 SQLite 只读连接读取已有数据库，不初始化、升级数据库或重建检索索引。旧数据库需先按[升级说明](docs/OPERATIONS.md#schema-6-升级与-dsh-外部状态)由新版核心升级，再启动查看器。缺少数据库、版本不兼容或文件不可访问时，界面会显示对应提示。查看器运行期间持有维护共享锁，执行离线恢复或 `project-merge` 前须先退出查看器。
 

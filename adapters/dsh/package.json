@@ -15,7 +15,7 @@
   },
   "type": "module",
   "main": "plugin.js",
-  "files": ["index.js", "plugin.js", "client.js", "cordis.patch.yml", "README.md", "icon.svg", "locale/*.json"],
+  "files": ["index.js", "plugin.js", "web-proxy.js", "client.js", "cordis.patch.yml", "README.md", "icon.svg", "locale/*.json"],
   "exports": {
     ".": "./plugin.js",
     "./client": "./client.js",
@@ -30,7 +30,12 @@
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml"},
     "client": {
-      "inject": ["@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-plugin-manager"],
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
       "platform": "web"
     }
   },

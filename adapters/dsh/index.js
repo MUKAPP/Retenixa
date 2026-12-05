@@ -29,7 +29,7 @@ async function writeBinding(file, record) {
   try { await handle.writeFile(JSON.stringify(secret));await handle.sync(); } finally {await handle.close();}
   await fs.rename(temporary,file);
 }
-function cleanedEnv(extra={}) {
+export function cleanedEnv(extra={}) {
   return {...Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('DSH_')&&!/KEY|PASSWORD|SECRET|TOKEN/i.test(k))),...extra};
 }
 async function projectKeys(workspace, dataDir) {

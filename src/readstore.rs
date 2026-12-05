@@ -325,6 +325,28 @@ fn workspace_label(display_root: &str, project_location: &str, project_name: &st
     }
 }
 
+pub(crate) fn summary(conn: &Connection) -> Result<Value> {
+    let counts = one(
+        conn,
+        "SELECT
+            (SELECT count(*) FROM projects p WHERE NOT EXISTS(SELECT 1 FROM project_merges m WHERE m.source_project_id = p.id)) AS projects,
+            (SELECT count(*) FROM tasks) AS tasks,
+            (SELECT count(*) FROM checkpoints) AS checkpoints,
+            (SELECT count(*) FROM knowledge) AS knowledge,
+            (SELECT count(*) FROM evidence) AS evidence",
+        [],
+    )?;
+    let task_statuses = rows(
+        conn,
+        "SELECT status,count(*) AS count FROM tasks GROUP BY status ORDER BY status",
+        [],
+    )?;
+    Ok(json!({
+        "counts": counts,
+        "task_statuses": task_statuses,
+    }))
+}
+
 pub(crate) fn projects(conn: &Connection, query: &ListQuery) -> Result<Value> {
     let (limit, filter, after) = query.page()?;
     let (has_cursor, after_at, after_id) = match &after {
@@ -458,6 +480,15 @@ pub(crate) fn project(conn: &Connection, id: &str) -> Result<Value> {
         "SELECT status,count(*) AS count FROM tasks WHERE project_id=?1 GROUP BY status ORDER BY status",
         params![id]
     )?);
+    item["counts"] = one(
+        conn,
+        "SELECT
+            (SELECT count(*) FROM tasks WHERE project_id=?1) AS tasks,
+            (SELECT count(*) FROM checkpoints WHERE project_id=?1) AS checkpoints,
+            (SELECT count(*) FROM knowledge WHERE project_id=?1) AS knowledge,
+            (SELECT count(*) FROM evidence WHERE project_id=?1) AS evidence",
+        params![id],
+    )?;
     Ok(item)
 }
 
@@ -784,6 +815,41 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
     page(items, limit, filter, query.kind != "evidence")
 }
 
+fn lookup_workspace_meta(
+    conn: &Connection,
+    project: &str,
+    workspace_id: &str,
+) -> Result<Option<(String, String)>> {
+    if workspace_id.is_empty() {
+        return Ok(None);
+    }
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root FROM workspaces WHERE project_id=?1 AND id=?2",
+            params![project, workspace_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(root) = root else {
+        return Ok(None);
+    };
+    let primary_key: Option<String> = conn
+        .query_row(
+            "SELECT identity_key FROM project_locations WHERE project_id=?1 ORDER BY CASE WHEN identity_key LIKE 'git:%' THEN 0 ELSE 1 END,identity_key LIMIT 1",
+            params![project],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let project_location = primary_key
+        .as_deref()
+        .map(|k| clean_location_key(k).1)
+        .unwrap_or_default();
+    let project_name = project_name_from_path(&project_location, project);
+    let display_root = clean_fs_path(&root);
+    let label = workspace_label(&display_root, &project_location, &project_name);
+    Ok(Some((label, display_root)))
+}
+
 pub(crate) fn detail(
     conn: &Connection,
     project: &str,
@@ -843,12 +909,57 @@ pub(crate) fn detail(
             item["availability"] = json!("unknown");
         }
     }
+    if kind == "tasks" {
+        if let Some(ws_id) = item["workspace_id"].as_str()
+            && let Some((label, display_root)) = lookup_workspace_meta(conn, project, ws_id)?
+        {
+            item["workspace_label"] = json!(label);
+            item["workspace_display_root"] = json!(display_root);
+        }
+        if let Some(parent_id) = item["parent_task_id"].as_str().filter(|s| !s.is_empty())
+            && let Some(parent) = rows(
+                conn,
+                "SELECT id,goal,status FROM tasks WHERE project_id=?1 AND id=?2",
+                params![project, parent_id],
+            )?
+            .into_iter()
+            .next()
+        {
+            item["parent_task"] = parent;
+        }
+        item["child_tasks"] = json!(rows(
+            conn,
+            "SELECT id,goal,status,revision,workspace_id,latest_checkpoint_id FROM tasks WHERE project_id=?1 AND parent_task_id=?2 ORDER BY id ASC LIMIT 100",
+            params![project, id],
+        )?);
+        if let Some(cp_id) = item["latest_checkpoint_id"].as_str().filter(|s| !s.is_empty())
+            && let Some(cp) = rows(
+                conn,
+                "SELECT id,sequence,created_at,coalesce(json_extract(snapshot_json,'$.stage'),'') AS stage,\
+                 json_extract(snapshot_json,'$.blockers') AS blockers_json,\
+                 json_extract(snapshot_json,'$.next_steps') AS next_steps_json \
+                 FROM checkpoints WHERE project_id=?1 AND id=?2",
+                params![project, cp_id],
+            )?
+            .into_iter()
+            .next()
+        {
+            item["latest_checkpoint"] = cp;
+        }
+    }
+    if kind == "knowledge"
+        && let Some(ws_id) = item["scope"]["workspace_id"].as_str()
+        && let Some((label, display_root)) = lookup_workspace_meta(conn, project, ws_id)?
+    {
+        item["workspace_label"] = json!(label);
+        item["workspace_display_root"] = json!(display_root);
+    }
     if kind == "checkpoints" {
         item["knowledge_refs"] = json!(knowledge_refs(conn, project, id)?);
         item["evidence_refs"] = json!(evidence_refs(conn, project, id)?);
         let task = one(
             conn,
-            "SELECT revision,owner_workflow_id,ownership_epoch FROM tasks WHERE project_id=?1 AND id=?2",
+            "SELECT revision,owner_workflow_id,ownership_epoch,goal,status FROM tasks WHERE project_id=?1 AND id=?2",
             params![project, item["task_id"].as_str()],
         )?;
         item["task_change"] = json!(if task["owner_workflow_id"] != item["owner_workflow_id"]
@@ -867,7 +978,7 @@ pub(crate) fn detail(
 fn knowledge_refs(conn: &Connection, project: &str, checkpoint: &str) -> Result<Vec<Value>> {
     let mut refs = rows(
         conn,
-        "SELECT r.object_id,r.revision,r.ref_json,v.claim,v.content_hash,v.status AS saved_status,k.current_revision,k.status AS current_status \
+        "SELECT r.object_id,r.revision,r.ref_json,v.claim,v.content_hash,v.status AS saved_status,k.key AS knowledge_key,k.current_revision,k.status AS current_status \
          FROM checkpoint_knowledge_refs r LEFT JOIN knowledge_revisions v ON v.project_id=r.project_id AND v.id=r.object_id AND v.revision=r.revision \
          LEFT JOIN knowledge k ON k.project_id=r.project_id AND k.id=r.object_id WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
         params![project, checkpoint],
@@ -905,7 +1016,10 @@ fn knowledge_refs(conn: &Connection, project: &str, checkpoint: &str) -> Result<
 fn evidence_refs(conn: &Connection, project: &str, checkpoint: &str) -> Result<Vec<Value>> {
     let mut refs = rows(
         conn,
-        "SELECT r.object_id,r.revision,r.ref_json,e.content_hash,e.observation IS NULL AS purged \
+        "SELECT r.object_id,r.revision,r.ref_json,e.content_hash,e.observation IS NULL AS purged,\
+         json_extract(e.source_json,'$.source') AS source_title,\
+         json_extract(e.source_json,'$.source_kind') AS source_kind,\
+         json_extract(e.source_json,'$.observed_at') AS observed_at \
          FROM checkpoint_evidence_refs r LEFT JOIN evidence e ON e.project_id=r.project_id AND e.id=r.object_id AND e.revision=r.revision \
          WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
         params![project, checkpoint],

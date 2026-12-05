@@ -1,6 +1,6 @@
 {
   "name": "@retenixa/dsh-adapter",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "DeepSeek Harness adapter for Retenixa: local SQLite project memory with task checkpoints, versioned knowledge search, persistent workflow bindings, and request recovery",
   "icon": "./icon.svg",
   "license": "MIT",

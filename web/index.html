@@ -11,21 +11,56 @@
 </head>
 <body>
   <a class="skip" href="#records">跳转到记录列表</a>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
   <div class="shell">
-    <aside class="sidebar" aria-label="项目导航">
-      <a class="brand" href="./">
-        <span class="mark" aria-hidden="true">R</span>
-        <span>Retenixa<small>项目记忆</small></span>
-      </a>
-      <div class="sidebar-heading">
-        <span>项目</span>
-        <span class="pill">只读</span>
+    <aside id="sidebar" class="sidebar" aria-label="项目导航">
+      <div class="sidebar-top">
+        <a class="brand" href="./">
+          <svg class="brand-mark" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5.5 4.2V3.5A1.5 1.5 0 0 1 7 2h5a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-.5"/>
+            <rect x="2.5" y="4.5" width="9" height="9.5" rx="1.5"/>
+            <path d="M7.6 4.5v3.2l1.2-.9 1.2.9V4.5"/>
+          </svg>
+          <span class="brand-text">Retenixa</span>
+          <span class="pill">只读</span>
+        </a>
+        <button id="sidebar-close" class="icon-only" type="button" aria-label="收起项目栏" title="收起项目栏 ([)">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+            <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+            <polyline points="10.5 6 8.5 8 10.5 10"/>
+          </svg>
+        </button>
       </div>
-      <label class="sr-only" for="project-search">搜索项目</label>
-      <input id="project-search" type="search" placeholder="搜索项目名称或路径…" autocomplete="off">
-      <button id="all-projects" class="project selected" type="button">全部项目</button>
+
+      <div class="sidebar-search">
+        <svg class="input-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5"/>
+          <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
+        </svg>
+        <label class="sr-only" for="project-search">筛选项目</label>
+        <input id="project-search" type="search" placeholder="筛选项目或路径…" autocomplete="off">
+        <button id="project-search-clear" class="input-clear" type="button" aria-label="清空项目筛选" hidden>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <line x1="4.5" y1="4.5" x2="11.5" y2="11.5"/>
+            <line x1="11.5" y1="4.5" x2="4.5" y2="11.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <button id="all-projects" class="project all-project selected" type="button">
+        <span class="all-project-row">
+          <strong>全部项目</strong>
+          <span id="all-projects-count" class="count-pill" hidden></span>
+        </span>
+      </button>
+
+      <div class="sidebar-heading">
+        <span>已登记项目</span>
+      </div>
       <div id="projects" class="project-list" aria-live="polite"></div>
-      <button id="more-projects" class="subtle" type="button" hidden>加载更多项目</button>
+      <button id="more-projects" class="subtle load-more-side" type="button" hidden>加载更多项目</button>
+
       <footer>
         <div class="source-row">
           <span id="live-dot" class="live-dot" aria-hidden="true"></span>
@@ -41,78 +76,145 @@
     <main>
       <header class="topbar">
         <div class="topbar-main">
-          <h1 id="project-title">全部项目</h1>
+          <div class="topbar-title-row">
+            <button id="sidebar-toggle" class="icon-only sidebar-open-btn" type="button" aria-label="展开项目栏" title="展开项目栏 ([)">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+                <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+                <polyline points="9 6 11 8 9 10"/>
+              </svg>
+            </button>
+            <h1 id="project-title">全部项目</h1>
+            <button id="project-info-toggle" class="chip-btn" type="button" aria-expanded="false" aria-controls="project-info-panel" hidden>项目信息</button>
+          </div>
           <div id="project-stats" class="project-stats" hidden></div>
         </div>
         <div class="actions">
-          <button id="refresh" class="subtle" type="button">刷新</button>
-          <button id="theme" class="subtle theme-btn" type="button" aria-pressed="false" aria-label="切换明暗主题">主题</button>
+          <button id="refresh" class="subtle action-btn" type="button" title="刷新数据库视图 (r)">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/>
+              <polyline points="13.5 2.5 13.5 5.5 10.5 5.5"/>
+            </svg>
+            <span>刷新</span>
+          </button>
+          <button id="theme" class="subtle action-btn theme-btn" type="button" aria-pressed="false" aria-label="切换明暗主题">主题</button>
+          <button id="shortcuts-btn" class="subtle icon-only" type="button" aria-label="键盘快捷键" title="键盘快捷键 (?)">?</button>
         </div>
       </header>
 
-      <details id="project-info" class="project-info" hidden>
-        <summary>项目位置与工作区</summary>
+      <section id="project-info-panel" class="project-info-panel" aria-label="项目位置与工作区" hidden>
         <div id="project-metadata"></div>
-      </details>
+      </section>
 
       <div id="global-message" role="status" hidden></div>
 
       <nav class="tabs" aria-label="记忆类型">
-        <button data-kind="tasks" type="button">任务</button>
-        <button data-kind="checkpoints" type="button">检查点</button>
-        <button data-kind="knowledge" type="button">知识</button>
-        <button data-kind="evidence" type="button">证据</button>
+        <button data-kind="tasks" type="button">
+          <span>任务</span>
+          <span class="tab-count" data-kind-count="tasks" hidden></span>
+        </button>
+        <button data-kind="checkpoints" type="button">
+          <span>检查点</span>
+          <span class="tab-count" data-kind-count="checkpoints" hidden></span>
+        </button>
+        <button data-kind="knowledge" type="button">
+          <span>知识</span>
+          <span class="tab-count" data-kind-count="knowledge" hidden></span>
+        </button>
+        <button data-kind="evidence" type="button">
+          <span>证据</span>
+          <span class="tab-count" data-kind-count="evidence" hidden></span>
+        </button>
       </nav>
 
       <form id="filters" class="filters" role="search">
         <label class="search-field">
+          <svg class="input-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5"/>
+            <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
+          </svg>
           <span class="sr-only">搜索记忆</span>
-          <input id="query" type="search" placeholder="搜索目标、正文或历史内容…" autocomplete="off">
+          <input id="query" type="search" placeholder="搜索目标、正文或快照内容…" autocomplete="off">
+          <button id="query-clear" class="input-clear" type="button" aria-label="清空搜索关键词" hidden>
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <line x1="4.5" y1="4.5" x2="11.5" y2="11.5"/>
+              <line x1="11.5" y1="4.5" x2="4.5" y2="11.5"/>
+            </svg>
+          </button>
+          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
         </label>
         <label>
           <span class="sr-only">记录状态</span>
-          <select id="status">
+          <select id="status" aria-label="记录状态">
             <option value="">全部状态</option>
           </select>
         </label>
         <label>
           <span class="sr-only">工作区</span>
-          <select id="workspace">
+          <select id="workspace" aria-label="工作区">
             <option value="">全部工作区</option>
           </select>
         </label>
         <label id="history-label" class="check" hidden>
           <input id="history" type="checkbox">
-          包含历史版本
+          <span>含历史版本</span>
         </label>
+        <button id="reset-filters" class="subtle reset-btn" type="button" hidden>重置筛选</button>
       </form>
 
-      <div class="workspace">
+      <div id="workspace-split" class="workspace">
         <section id="record-panel" class="record-panel" aria-label="记录列表">
           <div class="list-heading">
             <span id="count">正在准备…</span>
             <label class="sort-control">
               <span class="sr-only">排序方式</span>
               <select id="sort" aria-label="排序方式">
-                <option value="recent">最近保存优先</option>
-                <option value="id">按记录 ID</option>
+                <option value="recent">最近更新</option>
+                <option value="id">按 ID 排序</option>
               </select>
             </label>
           </div>
-          <div id="records" tabindex="-1" aria-live="polite"></div>
+          <div id="list-progress" class="progress-bar" aria-hidden="true" hidden></div>
+          <div id="records" class="records" tabindex="-1" aria-live="polite"></div>
           <button id="more" class="load-more" type="button" hidden>加载更多</button>
         </section>
+
+        <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调整列表与详情宽度" tabindex="0" title="拖动调整宽度，双击还原"></div>
 
         <section id="detail" class="detail" aria-label="记录详情" tabindex="-1">
           <div class="welcome">
             <span class="welcome-icon" aria-hidden="true">◎</span>
-            <h2>选择左侧记录查看完整内容</h2>
-            <p>可查看正文、历史版本与保存时固定的依据。</p>
+            <h2>选择左侧记录查看详情</h2>
+            <p>可查看结构化快照、版本历史与保存时固定的知识及证据引用。</p>
           </div>
         </section>
       </div>
     </main>
   </div>
+
+  <div id="shortcut-dialog" class="dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="shortcut-title" hidden>
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h2 id="shortcut-title">键盘快捷键</h2>
+        <button id="shortcut-close" class="icon-only" type="button" aria-label="关闭快捷键说明">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="4" x2="12" y2="12"/>
+            <line x1="12" y1="4" x2="4" y2="12"/>
+          </svg>
+        </button>
+      </div>
+      <dl class="shortcut-list">
+        <div class="shortcut-row"><dt><kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>聚焦记忆搜索框</dd></div>
+        <div class="shortcut-row"><dt><kbd>↑</kbd> / <kbd>↓</kbd> 或 <kbd>j</kbd> / <kbd>k</kbd></dt><dd>切换上一条 / 下一条记录</dd></div>
+        <div class="shortcut-row"><dt><kbd>1</kbd> – <kbd>4</kbd></dt><dd>切换任务 / 检查点 / 知识 / 证据</dd></div>
+        <div class="shortcut-row"><dt><kbd>[</kbd></dt><dd>收起或展开左侧项目栏</dd></div>
+        <div class="shortcut-row"><dt><kbd>r</kbd></dt><dd>刷新当前数据库视图</dd></div>
+        <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>显示或隐藏快捷键说明</dd></div>
+        <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>关闭浮层 / 退出搜索 / 返回列表</dd></div>
+      </dl>
+    </div>
+  </div>
+
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

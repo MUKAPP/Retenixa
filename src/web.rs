@@ -74,9 +74,26 @@ fn required(store: Option<ReadStore>) -> crate::error::Result<ReadStore> {
 async fn source(State(app): State<App>) -> Result<Json<Value>, WebError> {
     let root = app.root.clone();
     app.read(move |store| {
-        if let Some(store) = store {store.connect()?; Ok(json!({"state":"ready","data_dir":root,"read_only":true,"schema_version":crate::storage::SCHEMA_VERSION}))}
-        else {Ok(json!({"state":"empty","data_dir":root,"read_only":true}))}
-    }).await
+        if let Some(store) = store {
+            let conn = store.connect()?;
+            let mut payload = json!({
+                "state": "ready",
+                "data_dir": root,
+                "read_only": true,
+                "schema_version": crate::storage::SCHEMA_VERSION,
+            });
+            let summary = readstore::summary(&conn)?;
+            if let (Some(dst), Some(src)) = (payload.as_object_mut(), summary.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            Ok(payload)
+        } else {
+            Ok(json!({"state":"empty","data_dir":root,"read_only":true}))
+        }
+    })
+    .await
 }
 async fn projects(
     State(app): State<App>,

@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const ACCESS_STORAGE_KEY = 'retenixa:access:' + location.origin;
 let accessToken = '';
+
 function consumeAccessToken() {
   const params = new URLSearchParams(location.hash.slice(1));
   if (!params.has('access_token')) return false;
@@ -15,10 +16,14 @@ function consumeAccessToken() {
   history.replaceState(null, '', location.pathname + location.search + (routeHash ? '#' + routeHash : ''));
   return true;
 }
+
 if (!consumeAccessToken()) {
-  try { accessToken = sessionStorage.getItem(ACCESS_STORAGE_KEY) || ''; } catch {}
+  try {
+    accessToken = sessionStorage.getItem(ACCESS_STORAGE_KEY) || '';
+  } catch {}
 }
 
+const KIND_KEYS = ['tasks', 'checkpoints', 'knowledge', 'evidence'];
 const KINDS = {
   tasks: '任务',
   checkpoints: '检查点',
@@ -64,17 +69,35 @@ const LABELS = {
   caller_explicit: '显式引用',
 };
 
-const WARN_BADGES = new Set([
-  'purged',
-  'missing',
-  'unknown',
-  'disputed',
-  'retracted',
-  'failed',
-  'blocked',
-  'ownership_changed',
-  'changed_during_observation',
-]);
+const BADGE_TONE = {
+  in_progress: 'info',
+  planned: 'info',
+  executed_unverified: 'info',
+  changed: 'info',
+  completed: 'success',
+  active: 'success',
+  available: 'success',
+  verified: 'success',
+  consistent_for_observed_files: 'success',
+  unchanged: 'success',
+  blocked: 'warn',
+  disputed: 'warn',
+  unknown: 'warn',
+  changed_during_observation: 'warn',
+  failed: 'danger',
+  retracted: 'danger',
+  missing: 'danger',
+  purged: 'danger',
+  ownership_changed: 'danger',
+  abandoned: 'neutral',
+  candidate: 'neutral',
+  superseded: 'neutral',
+  agent_reported: 'neutral',
+  service_observed: 'neutral',
+  imported: 'neutral',
+  caller_explicit: 'neutral',
+  known: 'neutral',
+};
 
 const FIELDS = {
   goal: '目标',
@@ -85,8 +108,8 @@ const FIELDS = {
   attempts: '尝试记录',
   verifications: '验证',
   unresolved_operations: '未结操作',
-  blockers: '阻碍',
-  next_steps: '下一步',
+  blockers: '阻塞项',
+  next_steps: '下一步计划',
   no_references_reason: '无固定引用的原因',
   workspace: '保存时工作区',
   workspace_id: '工作区 ID',
@@ -103,10 +126,10 @@ const FIELDS = {
   host: '宿主',
   operation_id: '操作 ID',
   possible_side_effects: '可能影响',
-  verification_method: '验证方式',
+  verification_method: '核验方式',
   observed_at: '观测时间',
   branch: '分支',
-  head: '提交',
+  head: 'HEAD 提交',
   base_commit: '基准提交',
   related_files: '相关文件',
   consistency: '一致性',
@@ -123,7 +146,7 @@ const FIELDS = {
   evidence_id: '证据 ID',
   source_revision: '来源版本',
   revision: '版本',
-  path_prefix: '路径范围',
+  path_prefix: '路径前缀',
   claim: '知识正文',
   metadata: '元数据',
   acceptance_basis: '接受依据',
@@ -142,14 +165,7 @@ const FIELDS = {
   source_kind: '来源类型',
 };
 
-const ENUM_FIELDS = new Set([
-  'state',
-  'status',
-  'source_kind',
-  'selection',
-  'consistency',
-]);
-
+const ENUM_FIELDS = new Set(['state', 'status', 'source_kind', 'selection', 'consistency']);
 const TIME_FIELDS = new Set(['observed_at', 'created_at']);
 
 const projectNames = new Map();
@@ -160,15 +176,20 @@ let projectController;
 let refreshController;
 let activeListKey = '';
 let loadedProjectId = null;
+let currentProjectMeta = null;
+let globalSummary = { counts: null, task_statuses: [] };
 let nextCursor = null;
 let projectCursor = null;
 let projectBusy = false;
 let projectSearchTimer;
 let searchTimer;
-let toastTimer;
+let toastHideTimer;
+let toastCleanupTimer;
 let sourceReady = false;
 let multipleProjects = false;
 let currentDataDir = '';
+let detailHasContent = false;
+let matchCursor = -1;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -182,6 +203,56 @@ function button(text, action, className = '') {
   b.type = 'button';
   b.addEventListener('click', action);
   return b;
+}
+
+function svgIcon(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    svg.append(node);
+  };
+
+  if (kind === 'sun') {
+    add('circle', { cx: 8, cy: 8, r: 3 });
+    for (const [x1, y1, x2, y2] of [
+      [8, 1.5, 8, 3],
+      [8, 13, 8, 14.5],
+      [1.5, 8, 3, 8],
+      [13, 8, 14.5, 8],
+      [3.4, 3.4, 4.5, 4.5],
+      [11.5, 11.5, 12.6, 12.6],
+      [12.6, 3.4, 11.5, 4.5],
+      [4.5, 11.5, 3.4, 12.6],
+    ]) {
+      add('line', { x1, y1, x2, y2 });
+    }
+  } else if (kind === 'moon') {
+    add('path', { d: 'M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z' });
+  } else if (kind === 'warn') {
+    add('path', { d: 'M8 2.2 14.2 13H1.8Z' });
+    add('line', { x1: 8, y1: 6.2, x2: 8, y2: 9.2 });
+    add('line', { x1: 8, y1: 11.2, x2: 8.01, y2: 11.2 });
+  } else if (kind === 'info') {
+    add('circle', { cx: 8, cy: 8, r: 5.8 });
+    add('line', { x1: 8, y1: 7.4, x2: 8, y2: 11 });
+    add('line', { x1: 8, y1: 5.2, x2: 8.01, y2: 5.2 });
+  } else if (kind === 'copy') {
+    add('rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 });
+    add('path', { d: 'M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5' });
+  }
+  return svg;
 }
 
 function setLoading(node, busy) {
@@ -267,7 +338,7 @@ function appendHighlighted(target, text, query) {
     target.textContent = str;
     return;
   }
-  const asciiLower = value => value.replace(/[A-Z]/g, ch => ch.toLowerCase());
+  const asciiLower = (value) => value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
   const lower = asciiLower(str);
   const needle = asciiLower(query);
   if (!needle) {
@@ -288,6 +359,12 @@ function appendHighlighted(target, text, query) {
     target.append(el('mark', 'match', str.slice(idx, idx + query.length)));
     pos = idx + query.length;
   }
+}
+
+function textEl(tag, className, text, query = '') {
+  const node = el(tag, className);
+  appendHighlighted(node, text, query);
+  return node;
 }
 
 function readRoute() {
@@ -359,10 +436,10 @@ async function api(path, query = {}, signal) {
   return body;
 }
 
-function badge(value, customLabel) {
+function badge(value, customLabel, customTone) {
   const text = customLabel ?? (LABELS[value] || value);
-  const cls = 'badge' + (WARN_BADGES.has(value) ? ' warn' : '');
-  return el('span', cls, text);
+  const tone = customTone ?? BADGE_TONE[value] ?? 'neutral';
+  return el('span', `badge ${tone}`, text);
 }
 
 function message(target, text, error = false) {
@@ -370,20 +447,26 @@ function message(target, text, error = false) {
 }
 
 function toast(text) {
-  clearTimeout(toastTimer);
-  $('toast').textContent = text;
-  $('toast').hidden = false;
-  toastTimer = setTimeout(() => {
-    $('toast').hidden = true;
-  }, 2600);
+  clearTimeout(toastHideTimer);
+  clearTimeout(toastCleanupTimer);
+  const node = $('toast');
+  node.textContent = text;
+  node.hidden = false;
+  requestAnimationFrame(() => node.classList.add('visible'));
+  toastHideTimer = setTimeout(() => {
+    node.classList.remove('visible');
+    toastCleanupTimer = setTimeout(() => {
+      node.hidden = true;
+    }, 200);
+  }, 2400);
 }
 
-async function copy(text) {
+async function copy(text, label = '') {
   try {
-    await navigator.clipboard.writeText(text);
-    toast('已复制');
+    await navigator.clipboard.writeText(String(text));
+    toast(label ? `已复制${label}` : '已复制');
   } catch {
-    toast('浏览器未允许复制，请选中文本复制');
+    toast('浏览器未允许复制，请手动选中复制');
   }
 }
 
@@ -392,8 +475,9 @@ function emptySelection() {
 }
 
 function openRecord(item, kind = state.kind) {
+  const switchingKind = kind !== state.kind;
   navigate({
-    ...(kind !== state.kind ? { status: '', workspace: '', history: kind === 'knowledge' } : {}),
+    ...(switchingKind ? { status: '', workspace: kind === 'evidence' ? '' : state.workspace, history: false } : {}),
     id: item.id,
     recordProject: item.project_id,
     kind,
@@ -407,7 +491,7 @@ function projectName(id) {
 }
 
 function versionLabel(kind, revision) {
-  return kind === 'checkpoints' ? `第 ${revision} 次` : `版本 ${revision}`;
+  return kind === 'checkpoints' ? `第 ${revision} 次` : `v${revision}`;
 }
 
 function setSourceIndicator(mode, label) {
@@ -418,22 +502,75 @@ function setSourceIndicator(mode, label) {
   $('source-state').textContent = label;
 }
 
+function updateSummaryUI() {
+  const active = state.project ? currentProjectMeta : globalSummary;
+  const counts = active?.counts || globalSummary?.counts;
+  for (const kind of KIND_KEYS) {
+    const pill = document.querySelector(`[data-kind-count="${kind}"]`);
+    if (!pill) continue;
+    const raw = counts ? counts[kind] : null;
+    if (raw === null || raw === undefined) {
+      pill.hidden = true;
+      pill.textContent = '';
+    } else {
+      pill.textContent = String(raw);
+      pill.hidden = false;
+    }
+  }
+  const totalProjects = globalSummary?.counts?.projects;
+  if (totalProjects !== null && totalProjects !== undefined) {
+    $('all-projects-count').textContent = String(totalProjects);
+    $('all-projects-count').hidden = false;
+  } else {
+    $('all-projects-count').hidden = true;
+  }
+  renderProjectStats(active?.task_statuses || [], Boolean(state.project));
+}
+
+function closeMobileSidebar() {
+  document.body.classList.remove('sidebar-open');
+  $('sidebar-backdrop').hidden = true;
+}
+
+function isCompactViewport() {
+  return matchMedia('(max-width: 768px)').matches;
+}
+
+function toggleSidebar() {
+  if (isCompactViewport()) {
+    const nextOpen = !document.body.classList.contains('sidebar-open');
+    document.body.classList.toggle('sidebar-open', nextOpen);
+    $('sidebar-backdrop').hidden = !nextOpen;
+    return;
+  }
+  const collapsed = document.documentElement.dataset.sidebar === 'collapsed';
+  if (collapsed) {
+    delete document.documentElement.dataset.sidebar;
+  } else {
+    document.documentElement.dataset.sidebar = 'collapsed';
+  }
+  try {
+    localStorage.setItem('retenixa-sidebar', collapsed ? 'open' : 'collapsed');
+  } catch {}
+}
+
 async function loadProjects(reset = true) {
   if (!sourceReady) return;
   if (reset) {
     projectController?.abort();
     projectController = new AbortController();
     projectCursor = null;
-    $('projects').replaceChildren();
   } else if (projectBusy) {
     return;
   }
   const signal = projectController.signal;
   const searchVal = $('project-search').value.trim();
+  $('project-search-clear').hidden = !searchVal;
   projectBusy = true;
   setLoading($('more-projects'), true);
   try {
     const page = await api('projects', { q: searchVal, limit: 50, cursor: projectCursor }, signal);
+    if (reset) $('projects').replaceChildren();
     if (reset && !searchVal) {
       multipleProjects = page.items.length > 1 || Boolean(page.has_more);
     }
@@ -441,7 +578,10 @@ async function loadProjects(reset = true) {
       projectNames.set(p.id, p.name);
       const b = button(
         '',
-        () => navigate({ project: p.id, workspace: '', ...emptySelection() }),
+        () => {
+          closeMobileSidebar();
+          navigate({ project: p.id, workspace: '', ...emptySelection() });
+        },
         'project',
       );
       b.dataset.project = p.id;
@@ -449,7 +589,7 @@ async function loadProjects(reset = true) {
       b.append(
         el('strong', '', p.name),
         el('small', '', p.location || p.id),
-        el('small', '', `${p.task_count} 个任务 · ${p.workspace_count} 个工作区`),
+        el('small', '', `${p.task_count} 任务 · ${p.workspace_count} 工作区`),
       );
       $('projects').append(b);
     }
@@ -496,8 +636,13 @@ function markSelected() {
   syncProjectStatsActive();
 }
 
+function hasActiveFilters() {
+  return Boolean(state.q || state.status || state.workspace || (state.kind === 'knowledge' && state.history));
+}
+
 function fillFilters() {
   $('query').value = state.q;
+  $('query-clear').hidden = !state.q;
   $('status').replaceChildren(
     new Option('全部状态', ''),
     ...(STATUS_OPTIONS[state.kind] || []).map((s) => new Option(LABELS[s] || s, s)),
@@ -509,13 +654,14 @@ function fillFilters() {
   $('history-label').hidden = state.kind !== 'knowledge';
   $('history').checked = state.history;
   $('sort').value = state.sort;
+  $('reset-filters').hidden = !hasActiveFilters();
   for (const b of document.querySelectorAll('[data-kind]')) {
     b.setAttribute('aria-current', String(b.dataset.kind === state.kind));
   }
   syncProjectStatsActive();
 }
 
-function renderProjectStats(statuses) {
+function renderProjectStats(statuses, showEmpty) {
   const host = $('project-stats');
   host.replaceChildren();
   const counts = new Map();
@@ -528,8 +674,12 @@ function renderProjectStats(statuses) {
     }
   }
   if (!total) {
-    host.append(el('span', 'muted', '暂无任务'));
-    host.hidden = false;
+    if (showEmpty) {
+      host.append(el('span', 'muted', '暂无任务'));
+      host.hidden = false;
+    } else {
+      host.hidden = true;
+    }
     return;
   }
   const ordered = [
@@ -538,64 +688,91 @@ function renderProjectStats(statuses) {
   ];
   for (const status of ordered) {
     const count = counts.get(status);
-    const cls = 'stat-chip' + (status === 'blocked' ? ' warn' : '');
+    const tone = BADGE_TONE[status] || 'neutral';
     const chip = button(
-      `${LABELS[status] || status} ${count}`,
+      '',
       () => {
         const nextStatus = state.kind === 'tasks' && state.status === status ? '' : status;
         navigate({ kind: 'tasks', status: nextStatus, ...emptySelection() });
       },
-      cls,
+      `stat-chip ${tone}`,
     );
     chip.dataset.status = status;
     chip.title = `筛选“${LABELS[status] || status}”状态的任务`;
+    chip.append(el('span', 'dot'), el('span', '', `${LABELS[status] || status} ${count}`));
     host.append(chip);
   }
   host.hidden = false;
   syncProjectStatsActive();
 }
 
+function setProjectInfoOpen(open) {
+  $('project-info-panel').hidden = !open;
+  $('project-info-toggle').setAttribute('aria-expanded', String(open));
+}
+
+function metaBlock(title, lines, copyValue = '', copyLabel = '') {
+  const block = el('div', 'project-meta-block');
+  const head = el('div', 'project-meta-head');
+  head.append(el('span', '', title));
+  if (copyValue) {
+    head.append(button('复制', () => copy(copyValue, copyLabel || title), 'icon-btn'));
+  }
+  block.append(head);
+  for (const line of lines) {
+    block.append(el('div', 'meta-line', line));
+  }
+  return block;
+}
+
 async function projectMetadata(signal) {
   $('project-title').textContent = state.project ? projectName(state.project) : '全部项目';
-  $('project-info').hidden = !state.project;
+  $('project-info-toggle').hidden = !state.project;
+  setProjectInfoOpen(false);
   $('project-metadata').replaceChildren();
   $('workspace').replaceChildren(new Option('全部工作区', ''));
   if (!state.project) {
-    $('project-stats').replaceChildren();
-    $('project-stats').hidden = true;
+    setProjectInfoOpen(false);
     loadedProjectId = '';
+    currentProjectMeta = null;
+    updateSummaryUI();
     return;
   }
   const p = await api('projects/' + encodeURIComponent(state.project), {}, signal);
   loadedProjectId = p.id;
+  currentProjectMeta = p;
   projectNames.set(p.id, p.name);
   $('project-title').textContent = p.name;
-  renderProjectStats(p.task_statuses);
+  updateSummaryUI();
 
   if (p.merged_into) {
-    const n = el('div', 'notice', `该项目已于 ${formatDate(p.merged_into.merged_at)} 合并，记录已移至目标项目。`);
+    const n = el('div', 'callout warn');
     n.append(
-      document.createElement('br'),
+      el('div', 'callout-title', '该项目已合并'),
+      el('div', 'callout-body', `于 ${formatDate(p.merged_into.merged_at)} 合并，所有记忆记录已迁移至目标项目。`),
+    );
+    const actions = el('div', 'detail-actions');
+    actions.append(
       button(
-        '打开合并后的项目',
+        '打开目标项目',
         () => navigate({ project: p.merged_into.target_project_id, workspace: '', ...emptySelection() }),
         'subtle',
       ),
     );
+    n.append(actions);
     $('project-metadata').append(n);
-    $('project-info').open = true;
+    setProjectInfoOpen(true);
   }
 
-  $('project-metadata').append(
-    el('p', 'text-value', `登记时间：${formatDate(p.created_at)}`),
-    el('p', 'text-value', `项目 ID：${p.id}`),
+  const grid = el('div', 'project-info-grid');
+  grid.append(
+    metaBlock('项目标识', [`ID: ${p.id}`, `登记时间: ${formatDate(p.created_at)}`], p.id, '项目 ID'),
   );
 
   for (const l of p.locations || []) {
-    const prefix = l.kind === 'git' ? 'Git 仓库：' : l.kind === 'path' ? '目录路径：' : '位置标识：';
-    const block = el('div', 'project-meta-block');
-    block.append(el('div', '', prefix + (l.path || l.identity_key)));
-    $('project-metadata').append(block);
+    const title = l.kind === 'git' ? 'Git 仓库' : l.kind === 'path' ? '目录路径' : '位置标识';
+    const locValue = l.path || l.identity_key;
+    grid.append(metaBlock(title, [locValue], locValue, '项目路径'));
   }
 
   for (const w of p.workspaces || []) {
@@ -604,15 +781,10 @@ async function projectMetadata(signal) {
     const option = new Option(label, w.id);
     option.title = displayRoot;
     $('workspace').append(option);
-
-    const block = el('div', 'project-meta-block');
-    block.append(
-      el('div', '', label),
-      el('div', 'meta-line', displayRoot),
-      el('div', 'meta-line', `工作区 ID：${w.id}`),
-    );
-    $('project-metadata').append(block);
+    grid.append(metaBlock(label, [displayRoot, `工作区 ID: ${w.id}`], displayRoot, '工作区路径'));
   }
+
+  $('project-metadata').append(grid);
   $('workspace').value = state.workspace;
 }
 
@@ -626,14 +798,22 @@ function recordElement(item) {
   b.append(titleEl);
 
   if (item.preview) {
+    let previewText = item.preview;
+    if (state.q) {
+      const asciiLower = (v) => v.replace(/[A-Z]/g, (c) => c.toLowerCase());
+      const idx = asciiLower(previewText).indexOf(asciiLower(state.q));
+      if (idx > 24) {
+        previewText = '…' + previewText.slice(idx - 16);
+      }
+    }
     const previewEl = el('p', 'record-preview');
-    appendHighlighted(previewEl, item.preview, state.q);
+    appendHighlighted(previewEl, previewText, state.q);
     b.append(previewEl);
   }
 
   const metaRow = el('div', 'record-meta');
   if (item.status) metaRow.append(badge(item.status));
-  if (item.revision) metaRow.append(el('span', '', versionLabel(state.kind, item.revision)));
+  if (item.revision) metaRow.append(el('span', 'tabular', versionLabel(state.kind, item.revision)));
   if (item.saved_at) {
     metaRow.append(timeNode(item.saved_at));
   } else if (state.kind === 'tasks') {
@@ -651,37 +831,49 @@ function recordElement(item) {
 
 function renderEmptyDetail(listEmpty = false) {
   const root = $('detail');
+  root.classList.remove('is-loading');
   root.replaceChildren();
+  detailHasContent = false;
   const w = el('div', 'welcome');
   w.append(el('span', 'welcome-icon', '◎'));
   if (!listEmpty) {
     w.append(
-      el('h2', '', '选择左侧记录查看完整内容'),
-      el('p', '', '可查看正文、历史版本与保存时固定的依据。'),
+      el('h2', '', '选择左侧记录查看详情'),
+      el('p', '', '可查看结构化快照、版本历史与保存时固定的知识及证据引用。'),
     );
   } else if (state.q) {
     w.append(
       el('h2', '', `没有找到匹配的${KINDS[state.kind]}`),
-      el('p', '', '可以缩短关键词、清除筛选条件，或切换到其他记忆类型。'),
+      el('p', '', '可缩短关键词、重置筛选或切换到其他记忆类型。'),
+      button('重置筛选', resetAllFilters, 'subtle'),
     );
-  } else if (state.status || state.workspace) {
+  } else if (hasActiveFilters()) {
     w.append(
       el('h2', '', `当前筛选条件下暂无${KINDS[state.kind]}`),
-      el('p', '', '可以重置状态或工作区筛选查看全部记录。'),
+      el('p', '', '可重置状态或工作区筛选查看全部记录。'),
+      button('重置筛选', resetAllFilters, 'subtle'),
     );
   } else {
     w.append(
-      el('h2', '', `这里还没有${KINDS[state.kind]}`),
+      el('h2', '', `暂无${KINDS[state.kind]}`),
       el('p', '', '切换上方标签页或左侧项目浏览其他记忆。'),
     );
   }
   root.append(w);
 }
 
+function resetAllFilters() {
+  navigate({ q: '', status: '', workspace: '', history: false, ...emptySelection() });
+}
+
 async function loadRecords(reset = false) {
   const controller = listController;
   const signal = controller.signal;
   setLoading($('more'), true);
+  if (reset) {
+    $('list-progress').hidden = false;
+    $('records').classList.add('is-loading');
+  }
   try {
     const page = await api(
       'records',
@@ -703,12 +895,17 @@ async function loadRecords(reset = false) {
       $('records').append(recordElement(item));
     }
     if (reset && !page.items.length) {
-      const emptyText = state.q
-        ? '没有匹配的记录，可以缩短关键词或切换类型。'
-        : state.status || state.workspace
-          ? '当前筛选条件下没有记录。'
-          : `这里还没有${KINDS[state.kind]}。`;
-      $('records').append(el('div', 'empty', emptyText));
+      const box = el('div', 'empty');
+      if (state.q) {
+        box.append(el('span', '', '没有匹配的记录，可缩短关键词或切换类型。'));
+        box.append(button('清空搜索', () => navigate({ q: '', ...emptySelection() }), 'subtle'));
+      } else if (hasActiveFilters()) {
+        box.append(el('span', '', '当前筛选条件下没有记录。'));
+        box.append(button('重置筛选', resetAllFilters, 'subtle'));
+      } else {
+        box.append(el('span', '', `暂无${KINDS[state.kind]}记录。`));
+      }
+      $('records').append(box);
     }
     nextCursor = page.next_cursor;
     $('more').hidden = !page.has_more;
@@ -727,7 +924,11 @@ async function loadRecords(reset = false) {
       activeListKey = '';
     }
   } finally {
-    if (!signal.aborted) setLoading($('more'), false);
+    if (!signal.aborted) {
+      setLoading($('more'), false);
+      $('list-progress').hidden = true;
+      $('records').classList.remove('is-loading');
+    }
   }
 }
 
@@ -748,8 +949,10 @@ async function route(force = false) {
     activeListKey = key;
     nextCursor = null;
     $('more').hidden = true;
-    $('count').textContent = '正在读取…';
-    $('records').replaceChildren(el('div', 'empty', '正在读取记忆…'));
+    $('count').textContent = '读取中…';
+    if (!$('records').querySelector('.record')) {
+      $('records').replaceChildren(el('div', 'empty', '正在读取记忆…'));
+    }
     if (needProjectMeta) {
       projectMetadata(listController.signal).catch((e) => {
         if (e.name !== 'AbortError') message($('project-metadata'), e.message, true);
@@ -766,21 +969,31 @@ async function route(force = false) {
   detailController = new AbortController();
   const signal = detailController.signal;
   if (!state.id) {
-    renderEmptyDetail(false);
+    if (!needList) renderEmptyDetail(false);
     return;
   }
-  $('detail').replaceChildren(el('div', 'empty', '正在读取完整内容…'));
+
+  if (detailHasContent) {
+    $('detail').classList.add('is-loading');
+  } else {
+    $('detail').replaceChildren(el('div', 'empty', '正在读取详情…'));
+  }
+
   try {
     const item = await api(
       `projects/${encodeURIComponent(state.recordProject)}/${state.kind}/${encodeURIComponent(state.id)}`,
       { revision: state.revision },
       signal,
     );
+    $('detail').classList.remove('is-loading');
     renderDetail(item, signal);
+    detailHasContent = true;
     markSelected();
     $('detail').scrollTop = 0;
   } catch (e) {
     if (e.name !== 'AbortError') {
+      $('detail').classList.remove('is-loading');
+      detailHasContent = false;
       $('detail').replaceChildren(button('← 返回列表', () => navigate(emptySelection()), 'back-to-list'));
       messageDetail(e.message);
     }
@@ -798,13 +1011,30 @@ function section(title, child) {
   return s;
 }
 
-function meta(pairs) {
+function meta(cells) {
   const dl = el('dl', 'meta-grid');
-  for (const [key, value] of pairs) {
+  for (const [key, value] of cells) {
     if (value === undefined) continue;
-    dl.append(el('dt', '', key), el('dd', '', value === null || value === '' ? '—' : value));
+    const cell = el('div', 'meta-cell');
+    cell.append(el('dt', '', key));
+    const dd = el('dd', '');
+    if (value instanceof Node) {
+      dd.append(value);
+    } else {
+      dd.textContent = value === null || value === '' ? '—' : String(value);
+    }
+    cell.append(dd);
+    dl.append(cell);
   }
   return dl;
+}
+
+function copyableValue(text, label) {
+  const wrap = el('span', 'kv-inline');
+  wrap.append(el('span', 'mono', text));
+  const btn = button('复制', () => copy(text, label), 'icon-btn');
+  wrap.append(btn);
+  return wrap;
 }
 
 function formatLeafValue(key, value) {
@@ -822,11 +1052,11 @@ function formatLeafValue(key, value) {
   return { text: String(value) };
 }
 
-// 所有正文只进入 textContent；HTML、链接与命令均作为历史文本展示。
+// 所有正文只进入 textContent / textNode；HTML、链接与命令均作为纯文本展示。
 function tree(value, depth = 0, fieldKey = '') {
   if (value === null || typeof value !== 'object') {
     const formatted = formatLeafValue(fieldKey, value);
-    const p = el('p', 'text-value', formatted.text);
+    const p = textEl('p', 'text-value', formatted.text, state.q);
     if (formatted.title) p.title = formatted.title;
     return p;
   }
@@ -878,58 +1108,440 @@ function tree(value, depth = 0, fieldKey = '') {
   return out;
 }
 
-function rawView(item) {
-  const d = el('details', 'tree');
-  d.append(el('summary', '', '完整原始 JSON'));
+function rawView(item, title = '完整原始 JSON') {
+  const d = el('details', 'tree raw-wrap');
+  d.append(el('summary', '', title));
   let built = false;
   d.addEventListener('toggle', () => {
     if (d.open && !built) {
       const jsonText = JSON.stringify(item, null, 2);
-      d.append(button('复制 JSON', () => copy(jsonText), 'subtle'), el('pre', 'raw', jsonText));
+      const actions = el('div', 'raw-actions');
+      actions.append(button('复制 JSON', () => copy(jsonText, ' JSON'), 'subtle'));
+      d.append(actions, el('pre', 'raw', jsonText));
       built = true;
     }
   });
   return d;
 }
 
-function describeTaskChange(item) {
+function callout(tone, title, bodyTextOrNode) {
+  const box = el('div', `callout ${tone}`);
+  const titleRow = el('div', 'callout-title');
+  titleRow.append(svgIcon(tone === 'info' ? 'info' : 'warn'), el('span', '', title));
+  box.append(titleRow);
+  if (typeof bodyTextOrNode === 'string') {
+    box.append(textEl('div', 'callout-body', bodyTextOrNode, state.q));
+  } else if (bodyTextOrNode instanceof Node) {
+    box.append(bodyTextOrNode);
+  }
+  return box;
+}
+
+function jumpBar(label, statusValue, titleText, actionLabel, onClick) {
+  const bar = el('div', 'jump-bar');
+  const main = el('div', 'jump-bar-main');
+  main.append(el('span', 'jump-bar-label', label));
+  if (statusValue) main.append(badge(statusValue));
+  main.append(textEl('span', 'jump-bar-title', titleText, state.q));
+  bar.append(main, button(actionLabel, onClick, 'subtle'));
+  return bar;
+}
+
+function describeTaskChangeNode(item) {
   const currentRev = item.current_task?.revision;
   const currentEpoch = item.current_task?.ownership_epoch;
+  const wrap = el('span', 'kv-inline');
   if (item.task_change === 'unchanged') {
-    return '保存后任务未变更';
-  }
-  if (item.task_change === 'changed') {
-    return currentRev !== undefined
-      ? `保存后任务已更新（版本 ${item.task_revision} → ${currentRev}）`
-      : '保存后任务已更新';
-  }
-  if (item.task_change === 'ownership_changed') {
+    wrap.append(badge('unchanged', '保存后未变更'));
+  } else if (item.task_change === 'changed') {
+    const label = currentRev !== undefined ? `已更新 (v${item.task_revision} → v${currentRev})` : '保存后已更新';
+    wrap.append(badge('changed', label));
+  } else if (item.task_change === 'ownership_changed') {
     const parts = [];
     if (currentEpoch !== undefined && currentEpoch !== item.ownership_epoch) {
       parts.push(`代次 ${item.ownership_epoch} → ${currentEpoch}`);
     }
     if (currentRev !== undefined && currentRev !== item.task_revision) {
-      parts.push(`版本 ${item.task_revision} → ${currentRev}`);
+      parts.push(`v${item.task_revision} → v${currentRev}`);
     }
-    return parts.length
-      ? `保存后任务归属已变更（${parts.join('，')}）`
-      : '保存后任务归属已变更';
+    wrap.append(badge('ownership_changed', parts.length ? `归属变更 (${parts.join('，')})` : '归属已变更'));
+  } else {
+    wrap.append(el('span', '', LABELS[item.task_change] || item.task_change || '—'));
   }
-  return LABELS[item.task_change] || item.task_change || '—';
+  return wrap;
+}
+
+function observedText(obs) {
+  if (!obs || typeof obs !== 'object') return { text: '—', known: false };
+  if (obs.state === 'known') return { text: String(obs.value ?? ''), known: true };
+  return { text: obs.reason ? `未知（${obs.reason}）` : '未知', known: false };
+}
+
+function renderWorkspaceObservation(ws, projectId, serviceObs) {
+  const wrap = el('div');
+  const strip = el('div', 'ws-strip');
+  if (ws.consistency) {
+    strip.append(el('span', 'ws-kv', '一致性：'), badge(ws.consistency));
+  }
+  if (ws.observed_at) {
+    const t = el('span', 'ws-kv');
+    t.append(el('span', 'muted', '观测时间：'), el('span', 'tabular', formatDetailDate(ws.observed_at)));
+    strip.append(t);
+  }
+  const branch = observedText(ws.branch);
+  const head = observedText(ws.head);
+  const base = observedText(ws.base_commit);
+
+  const addKv = (label, obsObj, isHash = false) => {
+    const item = el('span', 'ws-kv');
+    item.append(el('span', 'muted', `${label}：`));
+    if (obsObj.known && isHash) {
+      const short = obsObj.text.slice(0, 10);
+      const code = el('span', 'mono', short);
+      code.title = obsObj.text;
+      item.append(code, button('复制', () => copy(obsObj.text, label), 'icon-btn'));
+    } else {
+      item.append(el('span', obsObj.known ? 'mono' : 'muted', obsObj.text));
+    }
+    strip.append(item);
+  };
+  addKv('分支', branch);
+  addKv('HEAD', head, true);
+  addKv('基准提交', base, true);
+  wrap.append(strip);
+
+  if (Array.isArray(ws.related_files) && ws.related_files.length) {
+    const tableWrap = el('div', 'file-table-wrap');
+    const table = el('table', 'file-table');
+    const thead = el('thead');
+    const hrow = el('tr');
+    hrow.append(el('th', '', '相关文件'), el('th', '', 'SHA-256'), el('th', '', '观测时间'));
+    thead.append(hrow);
+    table.append(thead);
+
+    const tbody = el('tbody');
+    for (const f of ws.related_files) {
+      const tr = el('tr');
+      const pathTd = el('td', 'mono');
+      appendHighlighted(pathTd, f.path, state.q);
+
+      const shaTd = el('td', '');
+      const shaObs = observedText(f.sha256);
+      if (shaObs.known) {
+        const span = el('span', 'mono', shaObs.text.slice(0, 12));
+        span.title = shaObs.text;
+        shaTd.append(span);
+      } else {
+        shaTd.append(el('span', 'muted', shaObs.text));
+      }
+
+      const timeTd = el('td', 'muted tabular', f.observed_at ? formatDate(f.observed_at) : '—');
+      tr.append(pathTd, shaTd, timeTd);
+      tbody.append(tr);
+    }
+    table.append(tbody);
+    tableWrap.append(table);
+    wrap.append(tableWrap);
+  }
+
+  if (!isEmptyValue(serviceObs)) {
+    const d = el('details', 'tree');
+    d.append(el('summary', '', '服务现场观测明细'));
+    const body = el('div', 'tree-body');
+    body.append(tree(serviceObs));
+    d.append(body);
+    wrap.append(d);
+  }
+
+  const sec = section('保存时工作区与现场观测', wrap);
+  if (ws.workspace_id) {
+    sec.firstElementChild.textContent = `保存时工作区与现场观测 · ${ws.workspace_id.slice(0, 8)}`;
+  }
+  return sec;
+}
+
+function renderProgressList(items) {
+  const stack = el('div', 'card-stack');
+  for (const p of items) {
+    const card = el('div', 'item-card');
+    const head = el('div', 'item-card-head');
+    head.append(textEl('div', 'item-card-title', p.description, state.q));
+    if (p.state) head.append(badge(p.state));
+    card.append(head);
+    if (Array.isArray(p.artifacts) && p.artifacts.length) {
+      const chips = el('div', 'chip-list');
+      for (const art of p.artifacts) {
+        chips.append(textEl('span', 'tag mono', art, state.q));
+      }
+      card.append(chips);
+    }
+    stack.append(card);
+  }
+  return stack;
+}
+
+function renderAttemptList(items) {
+  const stack = el('div', 'card-stack');
+  for (const a of items) {
+    const card = el('div', 'item-card' + (a.state === 'failed' ? ' state-failed' : ''));
+    const head = el('div', 'item-card-head');
+    head.append(textEl('div', 'item-card-title', a.goal, state.q));
+    if (a.state) head.append(badge(a.state));
+    card.append(head);
+
+    if (a.method) {
+      card.append(textEl('div', 'item-card-body', `做法：${a.method}`, state.q));
+    }
+    if (a.result) {
+      card.append(textEl('div', 'item-card-sub', `结果：${a.result}`, state.q));
+    }
+    const reasonObs = observedText(a.reason);
+    if (reasonObs.text !== '—') {
+      card.append(textEl('div', 'item-card-sub', `原因：${reasonObs.text}`, state.q));
+    }
+    if (Array.isArray(a.conditions) && a.conditions.length) {
+      const chips = el('div', 'chip-list');
+      for (const cond of a.conditions) {
+        chips.append(textEl('span', 'tag', cond, state.q));
+      }
+      card.append(chips);
+    }
+    stack.append(card);
+  }
+  return stack;
+}
+
+function renderVerificationList(items, projectId) {
+  const stack = el('div', 'card-stack');
+  for (const v of items) {
+    const card = el('div', 'item-card' + (v.state === 'failed' ? ' state-failed' : ''));
+    const head = el('div', 'item-card-head');
+    head.append(textEl('div', 'item-card-title', v.description, state.q));
+    if (v.state) head.append(badge(v.state));
+    card.append(head);
+
+    if (v.result) {
+      card.append(textEl('div', 'item-card-body', v.result, state.q));
+    }
+    if (Array.isArray(v.evidence_ids) && v.evidence_ids.length) {
+      const chips = el('div', 'chip-list');
+      for (const evId of v.evidence_ids) {
+        const chip = button(
+          `证据 ${evId.slice(0, 8)}…`,
+          () => openRecord({ id: evId, project_id: projectId }, 'evidence'),
+          'tag tag-link mono',
+        );
+        chip.title = `查看证据 ${evId}`;
+        chips.append(chip);
+      }
+      card.append(chips);
+    }
+    stack.append(card);
+  }
+  return stack;
+}
+
+function renderUnresolvedList(items) {
+  const stack = el('div', 'card-stack');
+  for (const op of items) {
+    const card = el('div', 'item-card');
+    const head = el('div', 'item-card-head');
+    head.append(textEl('div', 'item-card-title', `${op.host || '未知宿主'} · ${op.operation_id}`, state.q));
+    if (op.state) head.append(badge(op.state));
+    card.append(head);
+
+    if (op.description) {
+      card.append(textEl('div', 'item-card-body', op.description, state.q));
+    }
+    if (op.verification_method) {
+      card.append(textEl('div', 'item-card-sub', `核验方式：${op.verification_method}`, state.q));
+    }
+    if (Array.isArray(op.possible_side_effects) && op.possible_side_effects.length) {
+      const chips = el('div', 'chip-list');
+      for (const eff of op.possible_side_effects) {
+        chips.append(textEl('span', 'tag', `潜在影响：${eff}`, state.q));
+      }
+      card.append(chips);
+    }
+    stack.append(card);
+  }
+  return stack;
+}
+
+function renderStepList(items) {
+  const ol = el('ol', 'step-list');
+  items.forEach((step, idx) => {
+    const li = el('li', 'step-item');
+    li.append(el('span', 'step-num', String(idx + 1)));
+    li.append(textEl('span', '', step, state.q));
+    ol.append(li);
+  });
+  return ol;
+}
+
+function renderKnowledgeScope(item) {
+  const scope = item.scope || {};
+  const chips = el('div', 'chip-list');
+  if (scope.workspace_id) {
+    const wsText = item.workspace_label
+      ? `工作区：${item.workspace_label}`
+      : `工作区 ID：${scope.workspace_id}`;
+    const tag = el('span', 'tag', wsText);
+    if (item.workspace_display_root) tag.title = item.workspace_display_root;
+    chips.append(tag);
+  }
+  if (scope.path_prefix) {
+    chips.append(textEl('span', 'tag mono', `路径前缀：${scope.path_prefix}`, state.q));
+  }
+  if (Array.isArray(scope.conditions)) {
+    for (const c of scope.conditions) {
+      chips.append(textEl('span', 'tag', `条件：${c}`, state.q));
+    }
+  }
+  if (!chips.childElementCount) {
+    return el('p', 'muted compact-empty', '全局适用（未限定工作区、路径前缀或运行条件）');
+  }
+  return chips;
+}
+
+function renderKnowledgeMetadata(metaObj, projectId) {
+  if (isEmptyValue(metaObj)) {
+    return el('p', 'muted compact-empty', '无额外元数据');
+  }
+  const wrap = el('div', 'card-stack');
+  const handled = new Set();
+
+  if (metaObj.acceptance_basis && typeof metaObj.acceptance_basis === 'object') {
+    handled.add('acceptance_basis');
+    const ab = metaObj.acceptance_basis;
+    const card = el('div', 'detail-card');
+    card.append(el('div', 'item-card-title', '接受依据'));
+    if (ab.rationale) card.append(textEl('div', 'item-card-body', `理由：${ab.rationale}`, state.q));
+    if (ab.agent_report) card.append(textEl('div', 'item-card-sub', `代理报告：${ab.agent_report}`, state.q));
+    if (Array.isArray(ab.evidence_refs) && ab.evidence_refs.length) {
+      const chips = el('div', 'chip-list');
+      for (const ref of ab.evidence_refs) {
+        const evId = typeof ref === 'string' ? ref : ref.evidence_id;
+        const evRev = typeof ref === 'object' ? ref.source_revision : undefined;
+        if (!evId) continue;
+        const btn = button(
+          evRev ? `证据 ${evId.slice(0, 8)}… (v${evRev})` : `证据 ${evId.slice(0, 8)}…`,
+          () => openRecord({ id: evId, project_id: projectId, revision: evRev }, 'evidence'),
+          'tag tag-link mono',
+        );
+        chips.append(btn);
+      }
+      card.append(chips);
+    }
+    wrap.append(card);
+  }
+
+  for (const key of ['reason', 'rationale', 'reported_by_workflow', 'accepted_by_workflow']) {
+    if (metaObj[key] !== undefined && metaObj[key] !== null && metaObj[key] !== '') {
+      handled.add(key);
+      wrap.append(el('div', 'field-label', FIELDS[key] || key), textEl('p', 'text-value', String(metaObj[key]), state.q));
+    }
+  }
+
+  if (Array.isArray(metaObj.search_tags) && metaObj.search_tags.length) {
+    handled.add('search_tags');
+    wrap.append(el('div', 'field-label', '检索标签'));
+    const chips = el('div', 'chip-list');
+    for (const tag of metaObj.search_tags) {
+      chips.append(textEl('span', 'tag', String(tag), state.q));
+    }
+    wrap.append(chips);
+  }
+
+  for (const relKey of ['replaces', 'replacement']) {
+    if (metaObj[relKey] && typeof metaObj[relKey] === 'object') {
+      handled.add(relKey);
+      const rel = metaObj[relKey];
+      const kid = rel.knowledge_id || rel.id;
+      const rev = rel.revision;
+      if (kid) {
+        wrap.append(
+          jumpBar(
+            FIELDS[relKey] || relKey,
+            '',
+            rev ? `${kid} (v${rev})` : kid,
+            '查看知识',
+            () => openRecord({ id: kid, project_id: projectId, revision: rev }, 'knowledge'),
+          ),
+        );
+      }
+    }
+  }
+
+  if (Array.isArray(metaObj.evidence_refs) && metaObj.evidence_refs.length) {
+    handled.add('evidence_refs');
+    wrap.append(el('div', 'field-label', '关联证据引用'));
+    const chips = el('div', 'chip-list');
+    for (const ref of metaObj.evidence_refs) {
+      const evId = typeof ref === 'string' ? ref : ref.evidence_id;
+      const evRev = typeof ref === 'object' ? ref.source_revision : undefined;
+      if (!evId) continue;
+      chips.append(
+        button(
+          evRev ? `证据 ${evId.slice(0, 8)}… (v${evRev})` : `证据 ${evId.slice(0, 8)}…`,
+          () => openRecord({ id: evId, project_id: projectId, revision: evRev }, 'evidence'),
+          'tag tag-link mono',
+        ),
+      );
+    }
+    wrap.append(chips);
+  }
+
+  const rest = {};
+  for (const [k, v] of Object.entries(metaObj)) {
+    if (!handled.has(k)) rest[k] = v;
+  }
+  if (!isEmptyValue(rest)) {
+    wrap.append(tree(rest));
+  }
+  return wrap;
+}
+
+function setupDetailSearchBar(stickyHead) {
+  matchCursor = -1;
+  if (!state.q) return;
+  const marks = [...$('detail').querySelectorAll('mark.match')];
+  if (!marks.length) return;
+
+  const bar = el('div', 'detail-search-bar');
+  const info = el('span', 'tabular', `匹配 “${state.q}” · 共 ${marks.length} 处`);
+  const nextBtn = button('下一处', () => {
+    if (!marks.length) return;
+    if (matchCursor >= 0 && marks[matchCursor]) {
+      marks[matchCursor].classList.remove('current');
+    }
+    matchCursor = (matchCursor + 1) % marks.length;
+    const target = marks[matchCursor];
+    target.classList.add('current');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    info.textContent = `匹配 “${state.q}” · 第 ${matchCursor + 1} / ${marks.length} 处`;
+  }, 'subtle');
+  bar.append(info, nextBtn);
+  stickyHead.append(bar);
 }
 
 function renderDetail(item, signal) {
   const root = $('detail');
   root.replaceChildren();
 
+  const stickyHead = el('div', 'detail-sticky');
   const toolbar = el('div', 'detail-toolbar');
   const left = el('div', 'detail-toolbar-left');
   left.append(
     button('← 返回列表', () => navigate(emptySelection()), 'back-to-list'),
     badge(item.kind, KINDS[item.kind]),
   );
+  if (item.status) left.append(badge(item.status));
+
   const actions = el('div', 'detail-toolbar-actions');
-  actions.append(button('复制 ID', () => copy(item.id), 'subtle'));
+  actions.append(button('复制 ID', () => copy(item.id, ' ID'), 'subtle'));
+
   const bodyText =
     item.claim ??
     item.observation ??
@@ -937,55 +1549,115 @@ function renderDetail(item, signal) {
   actions.append(
     button(
       '复制正文',
-      () => copy(typeof bodyText === 'string' ? bodyText : JSON.stringify(bodyText, null, 2)),
+      () => copy(typeof bodyText === 'string' ? bodyText : JSON.stringify(bodyText, null, 2), '正文'),
       'subtle',
     ),
   );
+  const shareUrl = `${location.origin}${location.pathname}${location.search}${location.hash}`;
+  actions.append(button('复制链接', () => copy(shareUrl, '链接'), 'subtle'));
   toolbar.append(left, actions);
+  stickyHead.append(toolbar);
 
   const headingText = item.goal || item.key || item.snapshot?.goal || item.source?.source || '证据详情';
-  root.append(
-    toolbar,
-    el('h2', '', headingText),
+  const header = el('div', 'detail-header');
+  header.append(
+    textEl('h2', '', headingText, state.q),
     el('p', 'detail-id', `${projectName(item.project_id)} · ${item.id}`),
   );
+  root.append(stickyHead, header);
 
   if (item.availability && item.availability !== 'available') {
     root.append(
-      el(
-        'div',
-        'notice',
-        item.availability === 'unknown'
-          ? '正文哈希核验异常，请核对来源。'
-          : LABELS[item.availability] || item.availability,
+      callout(
+        item.availability === 'purged' ? 'danger' : 'warn',
+        item.availability === 'unknown' ? '正文哈希核验异常' : LABELS[item.availability] || item.availability,
+        item.availability === 'unknown' ? '正文内容哈希与存储指纹不一致，请核对数据来源。' : '该版本正文已被清除，仅保留元数据与历史引用关系。',
       ),
     );
   }
 
   if (item.kind === 'tasks') {
+    const wsNode = item.workspace_label
+      ? (() => {
+          const s = el('span', '', item.workspace_label);
+          if (item.workspace_display_root) s.title = item.workspace_display_root;
+          return s;
+        })()
+      : item.workspace_id;
+
     root.append(
       meta([
-        ['状态', LABELS[item.status] || item.status],
-        ['任务版本', `版本 ${item.revision}`],
+        ['状态', badge(item.status)],
+        ['任务版本', `v${item.revision}`],
         ['归属代次', `第 ${item.ownership_epoch} 代`],
-        ['工作区', item.workspace_id],
-        ['工作流', item.owner_workflow_id],
+        ['工作区', wsNode],
+        ['当前工作流', item.owner_workflow_id ? copyableValue(item.owner_workflow_id, '工作流 ID') : '未绑定'],
       ]),
     );
+
     if (item.parent_task_id) {
-      const actionRow = el('div', 'detail-actions');
-      actionRow.append(
-        button(
+      root.append(
+        jumpBar(
+          '父任务',
+          item.parent_task?.status || '',
+          item.parent_task?.goal || item.parent_task_id,
           '查看父任务',
           () => openRecord({ id: item.parent_task_id, project_id: item.project_id }, 'tasks'),
+        ),
+      );
+    }
+
+    if (item.latest_checkpoint) {
+      const cp = item.latest_checkpoint;
+      const card = el('div', 'detail-card');
+      const head = el('div', 'detail-card-head');
+      const titleGroup = el('div', 'kv-inline');
+      titleGroup.append(el('strong', '', `最新检查点 · 第 ${cp.sequence} 次`));
+      if (cp.stage) titleGroup.append(badge('in_progress', cp.stage, 'info'));
+      head.append(titleGroup, el('span', 'muted tabular', formatDetailDate(cp.created_at)));
+      card.append(head);
+
+      if (Array.isArray(cp.blockers) && cp.blockers.length) {
+        card.append(textEl('div', 'item-card-sub', `阻塞：${cp.blockers.join('；')}`, state.q));
+      }
+      if (Array.isArray(cp.next_steps) && cp.next_steps.length) {
+        card.append(textEl('div', 'item-card-sub', `下一步：${cp.next_steps[0]}`, state.q));
+      }
+      const rowActions = el('div', 'reference-actions');
+      rowActions.append(
+        button(
+          '打开此检查点',
+          () => openRecord({ id: cp.id, project_id: item.project_id }, 'checkpoints'),
           'subtle',
         ),
       );
-      root.append(actionRow);
+      card.append(rowActions);
+      root.append(section('最近进度速览', card));
     }
+
     if (!isEmptyValue(item.scope)) {
-      root.append(section('任务范围', tree(item.scope)));
+      const scopeNode = typeof item.scope === 'string'
+        ? textEl('div', 'reading-prose', item.scope, state.q)
+        : tree(item.scope);
+      root.append(section('任务范围', scopeNode));
     }
+
+    if (Array.isArray(item.child_tasks) && item.child_tasks.length) {
+      const stack = el('div', 'card-stack');
+      for (const child of item.child_tasks) {
+        const row = button(
+          '',
+          () => openRecord({ id: child.id, project_id: item.project_id }, 'tasks'),
+          'subtask-row',
+        );
+        const leftPart = el('div', 'jump-bar-main');
+        leftPart.append(badge(child.status), textEl('span', 'subtask-title', child.goal, state.q));
+        row.append(leftPart, el('span', 'muted tabular', `v${child.revision}`));
+        stack.append(row);
+      }
+      root.append(section(`子任务 (${item.child_tasks.length})`, stack));
+    }
+
     const history = section('检查点历史');
     root.append(history);
     loadRelated(history, { kind: 'checkpoints', project_id: item.project_id, parent_id: item.id }, signal);
@@ -994,62 +1666,96 @@ function renderDetail(item, signal) {
     root.append(
       meta([
         ['检查点序号', `第 ${item.sequence} 次`],
-        ['阶段', snapshot.stage || '—'],
+        ['阶段', snapshot.stage ? badge('in_progress', snapshot.stage, 'info') : '—'],
         ['保存时间', formatDetailDate(item.created_at)],
-        ['保存时任务版本', `版本 ${item.task_revision}`],
-        ['任务后续变更', describeTaskChange(item)],
+        ['保存时任务版本', `v${item.task_revision}`],
+        ['任务后续变更', describeTaskChangeNode(item)],
       ]),
     );
-    const actionRow = el('div', 'detail-actions');
-    actionRow.append(
-      button(
+
+    root.append(
+      jumpBar(
+        '所属任务',
+        item.current_task?.status || '',
+        item.current_task?.goal || item.task_id,
         '查看所属任务',
         () => openRecord({ id: item.task_id, project_id: item.project_id }, 'tasks'),
-        'subtle',
       ),
     );
-    root.append(actionRow);
+
+    if (Array.isArray(snapshot.blockers) && snapshot.blockers.length) {
+      const ul = el('ul', 'callout-list');
+      for (const b of snapshot.blockers) {
+        ul.append(textEl('li', '', b, state.q));
+      }
+      root.append(callout('danger', `阻塞项 (${snapshot.blockers.length})`, ul));
+    }
 
     const hasRefs = Boolean(item.knowledge_refs?.length || item.evidence_refs?.length);
-    const order = [
-      'scope',
-      'progress',
+    const orderedKeys = [
+      'unresolved_operations',
       'next_steps',
-      'blockers',
-      'completion_conditions',
+      'progress',
       'attempts',
       'verifications',
-      'unresolved_operations',
+      'completion_conditions',
+      'scope',
       'workspace',
       'no_references_reason',
     ];
     const emptyLabels = [];
-    for (const key of new Set([...order, ...Object.keys(snapshot)])) {
+
+    for (const key of new Set([...orderedKeys, ...Object.keys(snapshot)])) {
       if (!(key in snapshot)) continue;
-      if (key === 'stage') continue;
+      if (key === 'stage' || key === 'blockers') continue;
       if (key === 'goal' && snapshot.goal === headingText) continue;
       if (key === 'schema_version' && snapshot.schema_version === 1) continue;
       if (key === 'no_references_reason' && !hasRefs) continue;
+
       const label = FIELDS[key] || key;
-      if (isEmptyValue(snapshot[key])) {
+      const val = snapshot[key];
+      if (isEmptyValue(val)) {
         emptyLabels.push(label);
+        continue;
+      }
+
+      if (key === 'unresolved_operations' && Array.isArray(val)) {
+        root.append(section(`${label} (${val.length})`, renderUnresolvedList(val)));
+      } else if (key === 'next_steps' && Array.isArray(val)) {
+        root.append(section(`${label} (${val.length})`, renderStepList(val)));
+      } else if (key === 'progress' && Array.isArray(val)) {
+        root.append(section(`${label} (${val.length})`, renderProgressList(val)));
+      } else if (key === 'attempts' && Array.isArray(val)) {
+        root.append(section(`${label} (${val.length})`, renderAttemptList(val)));
+      } else if (key === 'verifications' && Array.isArray(val)) {
+        root.append(section(`${label} (${val.length})`, renderVerificationList(val, item.project_id)));
+      } else if (key === 'completion_conditions' && Array.isArray(val)) {
+        root.append(section(`${label} (${val.length})`, renderStepList(val)));
+      } else if (key === 'scope' && typeof val === 'string') {
+        root.append(section(label, textEl('div', 'reading-prose', val, state.q)));
+      } else if (key === 'workspace' && typeof val === 'object') {
+        root.append(renderWorkspaceObservation(val, item.project_id, item.service_observation));
       } else {
-        root.append(section(label, tree(snapshot[key], 0, key)));
+        root.append(section(label, tree(val, 0, key)));
       }
     }
-    if (emptyLabels.length) {
-      root.append(el('div', 'empty-fields', `无内容项：${emptyLabels.join(' · ')}`));
+
+    if (!snapshot.workspace && !isEmptyValue(item.service_observation)) {
+      root.append(section('保存时现场观测', tree(item.service_observation)));
     }
 
-    if (!isEmptyValue(item.service_observation)) {
-      root.append(section('保存时的现场观测', tree(item.service_observation)));
+    if (emptyLabels.length) {
+      root.append(el('div', 'empty-fields', `未填写项：${emptyLabels.join(' · ')}`));
     }
 
     if (!hasRefs) {
       const refSec = section('当时固定的依据');
-      refSec.append(el('p', 'muted', '未固定知识或证据引用'));
+      refSec.append(el('p', 'muted compact-empty', '保存此检查点时未固定知识或证据引用。'));
       if (!isEmptyValue(snapshot.no_references_reason)) {
-        refSec.append(el('div', 'field-label', '说明'), tree(snapshot.no_references_reason));
+        refSec.append(
+          el('div', 'field-label', '说明'),
+          textEl('div', 'reading-prose', String(snapshot.no_references_reason), state.q),
+        );
       }
       root.append(refSec);
     } else {
@@ -1061,30 +1767,43 @@ function renderDetail(item, signal) {
   } else if (item.kind === 'knowledge') {
     root.append(
       meta([
-        ['查看的版本', `版本 ${item.revision}`],
-        ['该版本状态', LABELS[item.status] || item.status],
-        ['当前版本', `版本 ${item.current_revision}`],
-        ['当前状态', LABELS[item.current_status] || item.current_status],
+        ['查看版本', `v${item.revision}`],
+        ['该版本状态', badge(item.status)],
+        ['当前最新版本', `v${item.current_revision}`],
+        ['当前状态', badge(item.current_status)],
         ['保存时间', formatDetailDate(item.created_at)],
       ]),
     );
+
     if (item.revision !== item.current_revision) {
-      root.append(el('div', 'notice', '正在阅读历史版本，当时的正文与当前状态分别保留。'));
-      const actionRow = el('div', 'detail-actions');
+      const box = callout(
+        'info',
+        '正在阅读历史版本',
+        `当前显示的是 v${item.revision} 保存时的正文快照；最新记录已更新至 v${item.current_revision}。`,
+      );
+      const actionRow = el('div', 'reference-actions');
       actionRow.append(
         button(
-          `查看当前版本（版本 ${item.current_revision}）`,
+          `查看当前版本 (v${item.current_revision})`,
           () => openRecord({ id: item.id, project_id: item.project_id, revision: item.current_revision }, 'knowledge'),
           'subtle',
         ),
       );
-      root.append(actionRow);
+      box.append(actionRow);
+      root.append(box);
     }
+
     root.append(
-      section('知识正文', tree(item.claim)),
-      section('适用范围', tree(item.scope)),
-      section('来源与版本元数据', tree(item.metadata)),
+      section(
+        '知识正文',
+        item.claim !== null && item.claim !== undefined
+          ? textEl('div', 'reading-prose', item.claim, state.q)
+          : el('p', 'muted compact-empty', '正文已清除'),
+      ),
+      section('适用范围', renderKnowledgeScope(item)),
+      section('来源与接受依据', renderKnowledgeMetadata(item.metadata, item.project_id)),
     );
+
     const history = section('版本历史');
     root.append(history);
     loadRelated(
@@ -1096,15 +1815,21 @@ function renderDetail(item, signal) {
   } else if (item.kind === 'evidence') {
     root.append(
       meta([
-        ['版本', `版本 ${item.revision}`],
+        ['版本', `v${item.revision}`],
         ['观测时间', item.source?.observed_at ? formatDetailDate(item.source.observed_at) : '—'],
         ['来源类型', LABELS[item.source?.source_kind] || item.source?.source_kind || '—'],
-        ['内容哈希', item.content_hash],
-        ['来源观测 ID', item.origin_observation_id],
+        ['内容哈希', item.content_hash ? copyableValue(item.content_hash, '内容哈希') : '—'],
+        ['来源观测 ID', item.origin_observation_id ? copyableValue(item.origin_observation_id, '观测 ID') : '—'],
       ]),
-      section('观测内容', tree(item.observation)),
+      section(
+        '观测内容',
+        item.observation !== null && item.observation !== undefined
+          ? textEl('pre', 'code-block', item.observation, state.q)
+          : el('p', 'muted compact-empty', '正文已清除'),
+      ),
       section('来源详情', tree(item.source)),
     );
+
     const history = section('版本历史');
     root.append(history);
     loadRelated(
@@ -1116,42 +1841,55 @@ function renderDetail(item, signal) {
   }
 
   root.append(rawView(item));
+  setupDetailSearchBar(stickyHead);
 }
 
 function referenceSection(title, refs, kind, project) {
-  const s = section(title);
+  const s = section(`${title}${refs?.length ? ` (${refs.length})` : ''}`);
   if (!refs?.length) {
-    s.append(el('p', 'muted', '未固定此类引用'));
+    s.append(el('p', 'muted compact-empty', '未固定此类引用'));
     return s;
   }
   for (const ref of refs) {
     const r = el('div', 'reference');
     const header = el('div', 'reference-header');
-    header.append(el('div', 'detail-id', `${ref.object_id} · 版本 ${ref.revision}`));
+    const left = el('div');
+    const displayTitle =
+      kind === 'knowledge'
+        ? ref.knowledge_key || ref.object_id
+        : ref.source_title || ref.object_id;
+    left.append(
+      textEl('div', 'reference-title', `${displayTitle} · v${ref.revision}`, state.q),
+      el('div', 'reference-id', ref.object_id),
+    );
     const badges = el('div', 'reference-badges');
     badges.append(badge(ref.availability));
     if (ref.current_change) badges.append(badge(ref.current_change));
-    header.append(badges);
+    if (kind === 'evidence' && ref.source_kind) badges.append(badge(ref.source_kind));
+    header.append(left, badges);
     r.append(header);
 
     if (kind === 'knowledge' && ref.current_revision && ref.current_revision !== ref.revision) {
       r.append(
         el(
           'p',
-          'text-value',
-          `已固定版本 ${ref.revision}，当前最新为版本 ${ref.current_revision}`,
+          'text-value muted',
+          `已固定 v${ref.revision}，当前最新为 v${ref.current_revision}`,
         ),
       );
     }
+    if (kind === 'evidence' && ref.observed_at) {
+      r.append(el('p', 'text-value muted tabular', `观测时间：${formatDate(ref.observed_at)}`));
+    }
     if (ref.ref?.purpose) {
-      r.append(el('p', 'text-value', ref.ref.purpose));
+      r.append(textEl('p', 'text-value', `用途：${ref.ref.purpose}`, state.q));
     }
 
     const actionRow = el('div', 'reference-actions');
     if (ref.availability !== 'missing') {
       actionRow.append(
         button(
-          '阅读当时版本',
+          kind === 'knowledge' ? '阅读当时版本' : '查看证据详情',
           () => openRecord({ id: ref.object_id, project_id: project, revision: ref.revision }, kind),
           'subtle',
         ),
@@ -1165,14 +1903,14 @@ function referenceSection(title, refs, kind, project) {
     ) {
       actionRow.append(
         button(
-          `查看当前版本（版本 ${ref.current_revision}）`,
+          `查看当前版本 (v${ref.current_revision})`,
           () => openRecord({ id: ref.object_id, project_id: project, revision: ref.current_revision }, kind),
           'subtle',
         ),
       );
     }
     if (actionRow.childElementCount) r.append(actionRow);
-    r.append(rawView(ref));
+    r.append(rawView(ref, '引用原始数据'));
     s.append(r);
   }
   return s;
@@ -1206,23 +1944,23 @@ async function loadRelated(target, query, signal, currentMatch = null) {
         );
         const header = el('div', 'version-header');
         const titleRow = el('div', 'version-title');
-        titleRow.append(el('strong', '', versionLabel(query.kind, item.revision)));
+        titleRow.append(el('strong', 'tabular', versionLabel(query.kind, item.revision)));
         if (item.status) titleRow.append(badge(item.status));
         if (isCurrent) titleRow.append(el('span', 'pill', '当前查看'));
         header.append(titleRow);
         if (item.saved_at) {
           const ts = timeNode(item.saved_at);
-          ts.className = 'muted';
+          ts.className = 'muted tabular';
           header.append(ts);
         }
         b.append(header);
         if (item.preview) {
-          b.append(el('div', 'version-preview', item.preview));
+          b.append(textEl('div', 'version-preview', item.preview, state.q));
         }
         list.append(b);
       }
       if (!cursor && !page.items.length) {
-        list.append(el('p', 'muted', '暂无记录'));
+        list.append(el('p', 'muted compact-empty', '暂无记录'));
       }
       cursor = page.next_cursor;
       more.hidden = !page.has_more;
@@ -1241,47 +1979,6 @@ async function loadRelated(target, query, signal, currentMatch = null) {
   await load();
 }
 
-function createThemeIcon(isDark) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.5');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  if (isDark) {
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', 'M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z');
-    svg.append(path);
-  } else {
-    const circle = document.createElementNS(ns, 'circle');
-    circle.setAttribute('cx', '8');
-    circle.setAttribute('cy', '8');
-    circle.setAttribute('r', '3');
-    svg.append(circle);
-    for (const [x1, y1, x2, y2] of [
-      [8, 1.5, 8, 3],
-      [8, 13, 8, 14.5],
-      [1.5, 8, 3, 8],
-      [13, 8, 14.5, 8],
-      [3.4, 3.4, 4.5, 4.5],
-      [11.5, 11.5, 12.6, 12.6],
-      [12.6, 3.4, 11.5, 4.5],
-      [4.5, 11.5, 3.4, 12.6],
-    ]) {
-      const line = document.createElementNS(ns, 'line');
-      line.setAttribute('x1', String(x1));
-      line.setAttribute('y1', String(y1));
-      line.setAttribute('x2', String(x2));
-      line.setAttribute('y2', String(y2));
-      svg.append(line);
-    }
-  }
-  return svg;
-}
-
 function activeTheme() {
   const explicit = document.documentElement.dataset.theme;
   if (explicit === 'dark' || explicit === 'light') return explicit;
@@ -1291,7 +1988,7 @@ function activeTheme() {
 function syncThemeButton() {
   const isDark = activeTheme() === 'dark';
   const btn = $('theme');
-  btn.replaceChildren(createThemeIcon(isDark), el('span', '', isDark ? '深色' : '浅色'));
+  btn.replaceChildren(svgIcon(isDark ? 'moon' : 'sun'), el('span', '', isDark ? '深色' : '浅色'));
   btn.setAttribute('aria-pressed', String(isDark));
   btn.setAttribute('aria-label', isDark ? '切换到浅色主题（当前为深色）' : '切换到深色主题（当前为浅色）');
   btn.title = isDark ? '当前为深色主题，点击切换到浅色' : '当前为浅色主题，点击切换到深色';
@@ -1301,13 +1998,14 @@ async function refresh() {
   refreshController?.abort();
   const controller = new AbortController();
   refreshController = controller;
-  const {signal} = controller;
+  const { signal } = controller;
   clearTimeout(searchTimer);
   clearTimeout(projectSearchTimer);
   listController?.abort();
   detailController?.abort();
   projectController?.abort();
   loadedProjectId = null;
+  currentProjectMeta = null;
   setLoading($('refresh'), true);
   $('global-message').hidden = true;
   try {
@@ -1320,22 +2018,30 @@ async function refresh() {
     $('data-dir-row').hidden = !currentDataDir;
 
     if (!sourceReady) {
+      globalSummary = { counts: null, task_statuses: [] };
+      updateSummaryUI();
       setSourceIndicator('warn', '尚无记忆数据库');
       $('global-message').hidden = false;
       message(
         $('global-message'),
-        '此数据目录尚无记忆数据库。请使用已经保存过记忆的数据目录，然后刷新。',
+        '此数据目录尚无记忆数据库。请确认数据目录路径后点击刷新。',
       );
       $('projects').replaceChildren();
       $('records').replaceChildren();
       $('detail').replaceChildren();
+      detailHasContent = false;
       $('count').textContent = '';
       $('more').hidden = true;
       $('more-projects').hidden = true;
       return;
     }
 
-    setSourceIndicator('ready', '本地连接 · 只读');
+    globalSummary = {
+      counts: source.counts || null,
+      task_statuses: source.task_statuses || [],
+    };
+    updateSummaryUI();
+    setSourceIndicator('ready', '已连接 · 只读');
     await loadProjects(true);
     if (signal.aborted) return;
     await route(true);
@@ -1350,32 +2056,164 @@ async function refresh() {
   }
 }
 
+function setupSplitter() {
+  const splitter = $('splitter');
+  const workspace = $('workspace-split');
+  let dragging = false;
+
+  const applyWidth = (px) => {
+    const max = Math.max(260, Math.min(640, workspace.clientWidth - 280));
+    const clamped = Math.round(Math.max(240, Math.min(max, px)));
+    document.documentElement.style.setProperty('--list-width', `${clamped}px`);
+    return clamped;
+  };
+
+  splitter.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    splitter.classList.add('dragging');
+    splitter.setPointerCapture(e.pointerId);
+  });
+
+  splitter.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const rect = workspace.getBoundingClientRect();
+    applyWidth(e.clientX - rect.left);
+  });
+
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    splitter.classList.remove('dragging');
+    try {
+      splitter.releasePointerCapture(e.pointerId);
+    } catch {}
+    const current = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--list-width'));
+    if (Number.isFinite(current)) {
+      try {
+        localStorage.setItem('retenixa-list-width', String(Math.round(current)));
+      } catch {}
+    }
+  };
+
+  splitter.addEventListener('pointerup', endDrag);
+  splitter.addEventListener('pointercancel', endDrag);
+
+  splitter.addEventListener('dblclick', () => {
+    document.documentElement.style.removeProperty('--list-width');
+    try {
+      localStorage.removeItem('retenixa-list-width');
+    } catch {}
+  });
+
+  splitter.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const current = $('record-panel').getBoundingClientRect().width;
+      const next = applyWidth(current + (e.key === 'ArrowRight' ? 20 : -20));
+      try {
+        localStorage.setItem('retenixa-list-width', String(next));
+      } catch {}
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      document.documentElement.style.removeProperty('--list-width');
+      try {
+        localStorage.removeItem('retenixa-list-width');
+      } catch {}
+    }
+  });
+}
+
+function stepRecordSelection(delta) {
+  const buttons = [...$('records').querySelectorAll('.record')];
+  if (!buttons.length) return;
+  const currentIdx = buttons.findIndex((b) => b.classList.contains('selected'));
+  let nextIdx;
+  if (currentIdx === -1) {
+    nextIdx = delta > 0 ? 0 : buttons.length - 1;
+  } else {
+    nextIdx = Math.max(0, Math.min(buttons.length - 1, currentIdx + delta));
+  }
+  if (nextIdx === currentIdx && currentIdx !== -1) return;
+  const target = buttons[nextIdx];
+  target.click();
+  target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+}
+
+function isTypingElement(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function toggleShortcutDialog(force) {
+  const dialog = $('shortcut-dialog');
+  const nextHidden = force !== undefined ? !force : !dialog.hidden;
+  dialog.hidden = nextHidden;
+  if (!nextHidden) $('shortcut-close').focus();
+}
+
 $('all-projects').addEventListener('click', () => {
+  closeMobileSidebar();
   navigate({ project: '', workspace: '', ...emptySelection() });
 });
 
+$('sidebar-close').addEventListener('click', () => {
+  if (isCompactViewport()) closeMobileSidebar();
+  else toggleSidebar();
+});
+$('sidebar-toggle').addEventListener('click', toggleSidebar);
+$('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
+
 $('project-search').addEventListener('input', () => {
+  $('project-search-clear').hidden = !$('project-search').value.trim();
   clearTimeout(projectSearchTimer);
   projectController?.abort();
   projectSearchTimer = setTimeout(() => loadProjects(true), 220);
 });
 
+$('project-search-clear').addEventListener('click', () => {
+  $('project-search').value = '';
+  $('project-search-clear').hidden = true;
+  loadProjects(true);
+  $('project-search').focus();
+});
+
 $('more-projects').addEventListener('click', () => loadProjects(false));
 
 $('copy-data-dir').addEventListener('click', () => {
-  if (currentDataDir) copy(currentDataDir);
+  if (currentDataDir) copy(currentDataDir, '数据目录路径');
+});
+
+$('project-info-toggle').addEventListener('click', () => {
+  setProjectInfoOpen($('project-info-panel').hidden);
 });
 
 for (const b of document.querySelectorAll('[data-kind]')) {
   b.addEventListener('click', () => {
-    navigate({ kind: b.dataset.kind, status: '', workspace: '', history: false, ...emptySelection() });
+    const nextKind = b.dataset.kind;
+    navigate({
+      kind: nextKind,
+      status: '',
+      workspace: nextKind === 'evidence' ? '' : state.workspace,
+      history: false,
+      ...emptySelection(),
+    });
   });
 }
 
 $('query').addEventListener('input', () => {
+  $('query-clear').hidden = !$('query').value;
   clearTimeout(searchTimer);
   listController?.abort();
   searchTimer = setTimeout(() => navigate({ q: $('query').value, ...emptySelection() }, true), 250);
+});
+
+$('query-clear').addEventListener('click', () => {
+  $('query').value = '';
+  $('query-clear').hidden = true;
+  navigate({ q: '', ...emptySelection() }, true);
+  $('query').focus();
 });
 
 $('filters').addEventListener('submit', (e) => {
@@ -1399,8 +2237,15 @@ $('sort').addEventListener('change', () => {
   navigate({ sort: $('sort').value, ...emptySelection() });
 });
 
+$('reset-filters').addEventListener('click', resetAllFilters);
 $('more').addEventListener('click', () => loadRecords(false));
 $('refresh').addEventListener('click', refresh);
+
+$('shortcuts-btn').addEventListener('click', () => toggleShortcutDialog());
+$('shortcut-close').addEventListener('click', () => toggleShortcutDialog(false));
+$('shortcut-dialog').addEventListener('click', (e) => {
+  if (e.target === $('shortcut-dialog')) toggleShortcutDialog(false);
+});
 
 syncThemeButton();
 
@@ -1420,17 +2265,15 @@ $('theme').addEventListener('click', () => {
   document.documentElement.dataset.theme = next;
   try {
     localStorage.setItem('retenixa-theme', next);
-  } catch {
-    // Ignore storage restrictions.
-  }
+  } catch {}
   syncThemeButton();
 });
 
-document.querySelector('.skip')?.addEventListener('click', event => {
+document.querySelector('.skip')?.addEventListener('click', (event) => {
   event.preventDefault();
   if (state.id && matchMedia('(max-width: 900px)').matches) navigate(emptySelection(), true);
   $('records').focus();
-  $('records').scrollIntoView({block: 'start'});
+  $('records').scrollIntoView({ block: 'start' });
 });
 
 const brand = document.querySelector('.brand');
@@ -1443,10 +2286,69 @@ window.addEventListener('hashchange', () => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.id) {
-    navigate(emptySelection());
-    $('records').focus();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    $('query').focus();
+    $('query').select();
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    if (!$('shortcut-dialog').hidden) {
+      toggleShortcutDialog(false);
+      return;
+    }
+    if (document.body.classList.contains('sidebar-open')) {
+      closeMobileSidebar();
+      return;
+    }
+    if (document.activeElement === $('query') || document.activeElement === $('project-search')) {
+      document.activeElement.blur();
+      return;
+    }
+    if (state.id) {
+      navigate(emptySelection());
+      $('records').focus();
+    }
+    return;
+  }
+
+  if (e.ctrlKey || e.metaKey || e.altKey || isTypingElement(document.activeElement)) return;
+  if (!$('shortcut-dialog').hidden) return;
+
+  if (e.key === '/') {
+    e.preventDefault();
+    $('query').focus();
+    $('query').select();
+  } else if (e.key === 'ArrowDown' || e.key === 'j') {
+    e.preventDefault();
+    stepRecordSelection(1);
+  } else if (e.key === 'ArrowUp' || e.key === 'k') {
+    e.preventDefault();
+    stepRecordSelection(-1);
+  } else if (e.key === '[') {
+    e.preventDefault();
+    toggleSidebar();
+  } else if (e.key === 'r') {
+    e.preventDefault();
+    refresh();
+  } else if (e.key === '?') {
+    e.preventDefault();
+    toggleShortcutDialog(true);
+  } else if (e.key >= '1' && e.key <= '4') {
+    const nextKind = KIND_KEYS[Number(e.key) - 1];
+    if (nextKind && nextKind !== state.kind) {
+      e.preventDefault();
+      navigate({
+        kind: nextKind,
+        status: '',
+        workspace: nextKind === 'evidence' ? '' : state.workspace,
+        history: false,
+        ...emptySelection(),
+      });
+    }
   }
 });
 
+setupSplitter();
 refresh();

@@ -78,6 +78,7 @@ impl Service {
     fn register_location(
         tx: &Transaction<'_>,
         location: &crate::project::Location,
+        main_root: Option<&str>,
     ) -> Result<(String, String)> {
         let old = tx
             .query_row(
@@ -102,7 +103,7 @@ impl Service {
         // A linked worktree can be the first connection after git init.
         if old.is_none()
             && location.git
-            && let Some(root) = crate::project::standard_main_root(location)?
+            && let Some(root) = main_root
             && root != location.root
         {
             let main = tx
@@ -121,7 +122,7 @@ impl Service {
             if let Some((p, w, key)) = main
                 && key == format!("path:{root}")
             {
-                Self::upgrade_location(tx, &p, &w, &root, &key, location, project.as_deref())?;
+                Self::upgrade_location(tx, &p, &w, root, &key, location, project.as_deref())?;
                 project = Some(p);
             }
         }
@@ -232,12 +233,23 @@ impl Service {
             ));
         }
         let mut conn = self.store.connect()?;
+        // This preflight only skips unneeded Git I/O. Registration rechecks mapping in the writer.
+        let registered: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE root=?1)",
+            [&location.root],
+            |r| r.get(0),
+        )?;
+        let main_root = if location.git && !registered {
+            crate::project::standard_main_root(&location)?
+        } else {
+            None
+        };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::storage::assert_schema(&tx)?;
         crate::search::assert_index(&tx)?;
         if !bound
             && let Some((h,b))=tx.query_row("SELECT payload_hash,result_json FROM bootstrap_receipts WHERE connection_id=?1 AND request_id=?2",params![self.connection_id,input.request_id.0],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?{if h!=hash{return Err(DomainError::new(ErrorCode::RequestIdReused,"context_open 请求载荷不一致"));}let mut v:Value=serde_json::from_str(&b)?;v["replayed"]=json!(true);return Ok(v);}
-        let (project, workspace) = Self::register_location(&tx, &location)?;
+        let (project, workspace) = Self::register_location(&tx, &location, main_root.as_deref())?;
         let binding = self.host.as_ref().map(|h| h.hash()).transpose()?;
         let attachment = self.host.as_ref().map(|h| h.attachment_request_id.as_str());
         if let (Some(binding), Some(request)) = (&binding, attachment)

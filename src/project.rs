@@ -362,6 +362,16 @@ pub(crate) fn standard_main_root(location: &Location) -> Result<Option<String>> 
     let Some(parent) = common.parent() else {
         return Ok(None);
     };
+    if parent == Path::new(&location.root) {
+        return Ok(Some(location.root.clone()));
+    }
+    // Separate git-dir/core.worktree layouts do not prove that this parent is a worktree.
+    let top = git(parent, &["rev-parse", "--show-toplevel"])?;
+    if !top.status.success()
+        || std::fs::canonicalize(strip_trailing_newline(&top.stdout)?)? != parent
+    {
+        return Ok(None);
+    }
     let candidate = locate(&path_text(parent)?)?;
     if candidate.identity == location.identity && Path::new(&candidate.root) == parent {
         Ok(Some(candidate.root))

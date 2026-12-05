@@ -15,7 +15,7 @@ class McpProcess {
   async close(){return this.lifecycle.close();}
 }
 export async function verifyCore(projectRoot, binaryPath) {
-  const root=path.join(projectRoot,'target/mcp-verification',randomUUID());const workspace=path.join(root,'workspace');await fs.mkdir(workspace,{recursive:true});await runFile('git',['-C',workspace,'init','-b','synthetic']);const dataDir=path.join(root,'data');const binary=path.resolve(binaryPath??path.join(projectRoot,'target/debug',process.platform==='win32'?'retenixa.exe':'retenixa'));await fs.access(binary);const processes=[];let report;
+  const root=path.join(projectRoot,'target/mcp-verification',randomUUID());const workspace=path.join(root,'workspace');await fs.mkdir(workspace,{recursive:true});await runFile('git',['-C',workspace,'init','-b','synthetic']);const dataDir=path.join(root,'data');const binary=path.resolve(binaryPath??path.join(projectRoot,'target/debug',process.platform==='win32'?'retenixa.exe':'retenixa'));await fs.access(binary);const processes=[];let report;let primaryError;
   try {
     const a=new McpProcess(binary,dataDir);const b=new McpProcess(binary,dataDir);processes.push(a,b);await Promise.all([a.start(),b.start()]);assert.notEqual(a.pid,b.pid);
     const contexts=await Promise.all([a,b].map(p=>p.call('context_open',{workspace_path:workspace,client_label:'cross-process',mode:'fresh',request_id:randomUUID()})));for(const x of contexts)assert.equal(x.isError,false,JSON.stringify(x));const [ca,cb]=contexts.map(x=>x.structuredContent);assert.equal(ca.project_id,cb.project_id);assert.notEqual(ca.workflow_id,cb.workflow_id);
@@ -92,7 +92,19 @@ export async function verifyCore(projectRoot, binaryPath) {
     let blocked=false;try {await runFile(binary,['restore','--input',backup,'--data-dir',dataDir],{windowsHide:true,timeout:20000});}catch(error){blocked=error.stderr.includes('StorageBusy');}assert.equal(blocked,true);
     report={status:'passed',processes:processes.map(p=>p.pid),successfulClaims:1,rejectedClaims:1,oldOwnerRejected:true,releaseAndReclaim:true,ordinaryTakeoverAfterExit:supportsExitTakeover,unknownProcessExitDenied:!supportsExitTakeover,persistentWorkflowProtected:true,backupWhileServing:true,restoreBlockedWhileServing:true,checkpointId:saved.structuredContent.result.checkpoint_id,root};
     for(const p of processes){assert.deepEqual(p.invalid,[]);assert.equal(p.stderr.includes('panicked'),false);}
-  }finally {const exits=await Promise.allSettled(processes.map(p=>p.close()));for(const [index,exit]of exits.entries()){assert.equal(exit.status,'fulfilled',String(exit.reason));assert.equal(exit.value.code,0);assert.deepEqual(processes[index].invalid,[]);assert.equal(processes[index].buffer.trim(),'');}}
+  }catch(error){primaryError=error;throw error;}finally {
+    const exits=await Promise.allSettled(processes.map(p=>p.close()));
+    for(const [index,exit]of exits.entries()){
+      const proc=processes[index];
+      if(primaryError){
+        console.error('MCP child '+proc.pid+' cleanup: '+JSON.stringify(exit.status==='fulfilled'?exit.value:{error:String(exit.reason)})+'; stderr: '+proc.stderr);
+        continue;
+      }
+      assert.equal(exit.status,'fulfilled',String(exit.reason));
+      assert.equal(exit.value.code,0,proc.stderr);
+      assert.deepEqual(proc.invalid,[]);assert.equal(proc.buffer.trim(),'');
+    }
+  }
   const restored=JSON.parse((await runFile(binary,['restore','--input',path.join(root,'backup.sqlite3'),'--data-dir',dataDir],{windowsHide:true,timeout:20000})).stdout);assert.equal(restored.integrity,'ok');report.restoreAfterAllClientsExit=true;await fs.writeFile(path.join(root,'report.json'),JSON.stringify(report,null,2));return report;
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===path.resolve(fileURLToPath(import.meta.url))){console.log(await verifyCore(path.resolve(process.argv[2]??'.'),process.argv[3]));}

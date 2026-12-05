@@ -8,15 +8,19 @@ use rmcp::{
     Json, ServerHandler, handler::server::wrapper::Parameters, model::CallToolResult, tool,
     tool_handler, tool_router,
 };
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 #[derive(Clone)]
 pub struct RetenixaServer {
     service: Service,
+    requests: Arc<Semaphore>,
 }
 #[tool_router]
 impl RetenixaServer {
     pub fn new(store: Store, host: Option<HostAttachment>) -> Self {
         Self {
             service: Service::for_stdio(store, host),
+            requests: Arc::new(Semaphore::new(16)),
         }
     }
     #[tool(
@@ -33,8 +37,17 @@ impl RetenixaServer {
     }
     #[tool(description="检查真实 SQLite/FTS5/schema、完整性、当前代次及固定引用缺口，不输出记忆正文",output_schema=rmcp::handler::server::tool::schema_for_output::<crate::maintenance::DoctorOutput>(),annotations(read_only_hint=true,destructive_hint=false,idempotent_hint=true,open_world_hint=false))]
     async fn system_doctor(&self) -> CallToolResult {
+        let Ok(permit) = self.requests.clone().try_acquire_owned() else {
+            return failure(DomainError::storage("并发请求较多，请稍后重试"));
+        };
         let root = self.service.store.root.clone();
-        finish(tokio::task::spawn_blocking(move || crate::maintenance::doctor(&root)).await)
+        finish(
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::maintenance::doctor_with_timeout(&root, Some(Duration::from_secs(15)))
+            })
+            .await,
+        )
     }
     #[tool(description="按当前项目、工作区、任务、路径和条件检索知识及失败尝试；文本查询不执行 FTS 表达式，结果需明确采用才能成为固定依据",output_schema=rmcp::handler::server::tool::schema_for_output::<MemorySearchOutput<'static>>(),annotations(read_only_hint=true,destructive_hint=false,idempotent_hint=true,open_world_hint=false))]
     async fn memory_search(
@@ -47,8 +60,17 @@ impl RetenixaServer {
         }
     }
     async fn dispatch(&self, name: &'static str, input: serde_json::Value) -> CallToolResult {
+        let Ok(permit) = self.requests.clone().try_acquire_owned() else {
+            return failure(DomainError::storage("并发请求较多，请稍后重试"));
+        };
         let service = self.service.clone();
-        finish(tokio::task::spawn_blocking(move || service.call(name, input)).await)
+        finish(
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                service.call(name, input)
+            })
+            .await,
+        )
     }
     #[tool(description="打开显式项目和工作流；continue 必须有可信宿主绑定，不凭模型 ID 接管",output_schema=rmcp::handler::server::tool::schema_for_output::<ContextOpenOutput>(),annotations(read_only_hint=false,destructive_hint=false,idempotent_hint=true,open_world_hint=false))]
     async fn context_open(

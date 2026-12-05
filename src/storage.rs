@@ -8,7 +8,7 @@ use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub const SCHEMA_VERSION: i64 = 6;
 pub const APPLICATION_ID: i64 = 0x52544e58;
@@ -103,6 +103,16 @@ impl Store {
                 "schema 不兼容；请停止旧进程",
             ));
         }
+        Ok(c)
+    }
+    pub fn connect_query(&self) -> Result<Connection> {
+        let mut c = self.connect()?;
+        c.pragma_update(None, "query_only", true)?;
+        let start = Instant::now();
+        c.progress_handler(
+            1000,
+            Some(move || start.elapsed() > Duration::from_secs(15)),
+        )?;
         Ok(c)
     }
 }

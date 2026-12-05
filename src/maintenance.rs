@@ -146,6 +146,10 @@ struct WorkflowReport {
 }
 
 pub fn doctor(root: &Path) -> Result<Value> {
+    doctor_with_timeout(root, None)
+}
+
+pub fn doctor_with_timeout(root: &Path, timeout: Option<Duration>) -> Result<Value> {
     let mut engine = crate::diagnostics::inspect(root.to_path_buf())
         .map_err(|e| DomainError::new(ErrorCode::StorageFailure, e.to_string()))?;
     let path = root.join("retenixa.sqlite3");
@@ -161,8 +165,13 @@ pub fn doctor(root: &Path) -> Result<Value> {
         .open(root.join("maintenance.lock"))?;
     gate.try_lock_shared()
         .map_err(|_| DomainError::storage("数据目录正在排他维护"))?;
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(Duration::from_millis(750))?;
+    conn.pragma_update(None, "query_only", true)?;
+    if let Some(limit) = timeout {
+        let start = Instant::now();
+        conn.progress_handler(1000, Some(move || start.elapsed() > limit))?;
+    }
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.execute_batch("BEGIN")?;
     verify(&conn)?;

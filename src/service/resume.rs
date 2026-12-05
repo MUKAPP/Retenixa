@@ -10,7 +10,7 @@ impl Service {
             .as_ref()
             .map(|c| util::decode_cursor(c))
             .transpose()?;
-        let mut conn = self.store.connect()?;
+        let mut conn = self.store.connect_query()?;
         let tx = conn.transaction()?;
         let a = self.access(&tx, &input.context_id.0, false)?;
         let t = task(&tx, &a.project, &input.task_id.0)?;
@@ -362,7 +362,7 @@ impl Service {
         if input.ids.is_empty() || input.ids.len() > 100 {
             return Err(DomainError::invalid("memory_get 需要 1—100 个 ID"));
         }
-        let mut conn = self.store.connect()?;
+        let mut conn = self.store.connect_query()?;
         let tx = conn.transaction()?;
         let a = self.access(&tx, &input.context_id.0, false)?;
         let filter = util::hash(util::canonical(
@@ -375,7 +375,9 @@ impl Service {
             }
             c["offset"]
                 .as_i64()
-                .ok_or_else(|| DomainError::invalid("cursor 缺 offset"))? as usize
+                .filter(|offset| *offset >= 0)
+                .ok_or_else(|| DomainError::invalid("cursor 位置必须为非负整数"))?
+                as usize
         } else {
             0
         };
@@ -436,6 +438,144 @@ impl Service {
         util::json(&out)
     }
 }
+struct FixedBodySizes {
+    knowledge_prefix: Vec<usize>,
+    evidence_prefix: Vec<usize>,
+}
+
+impl FixedBodySizes {
+    fn new(knowledge: &[FixedKnowledge], evidence: &[FixedEvidence]) -> Result<Self> {
+        let mut knowledge_prefix = Vec::with_capacity(knowledge.len() + 1);
+        knowledge_prefix.push(0);
+        let mut acc = 0usize;
+        for item in knowledge {
+            acc += util::payload_bytes(item)?;
+            knowledge_prefix.push(acc);
+        }
+        let mut evidence_prefix = Vec::with_capacity(evidence.len() + 1);
+        evidence_prefix.push(0);
+        let mut acc = 0usize;
+        for item in evidence {
+            acc += util::payload_bytes(item)?;
+            evidence_prefix.push(acc);
+        }
+        Ok(Self {
+            knowledge_prefix,
+            evidence_prefix,
+        })
+    }
+
+    fn total_count(&self) -> usize {
+        (self.knowledge_prefix.len() - 1) + (self.evidence_prefix.len() - 1)
+    }
+
+    fn array_delta(prefix: &[usize], count: usize) -> usize {
+        if count == 0 {
+            0
+        } else {
+            prefix[count] + (count - 1)
+        }
+    }
+
+    fn delta(&self, count: usize) -> usize {
+        let k_len = self.knowledge_prefix.len() - 1;
+        let k = count.min(k_len);
+        let e = count.saturating_sub(k_len);
+        Self::array_delta(&self.knowledge_prefix, k) + Self::array_delta(&self.evidence_prefix, e)
+    }
+}
+
+fn full_page_bytes(p: &mut ResumePackage, sizes: &FixedBodySizes) -> Result<usize> {
+    let remaining = sizes.total_count();
+    p.fixed_content_page.returned = remaining as u32;
+    p.has_more = false;
+    p.next_cursor = None;
+    Ok(util::payload_bytes(p)? + sizes.delta(remaining))
+}
+
+fn partial_page_bytes(
+    p: &mut ResumePackage,
+    sizes: &FixedBodySizes,
+    count: usize,
+    signature: &str,
+) -> Result<usize> {
+    p.fixed_content_page.returned = count as u32;
+    p.has_more = true;
+    p.next_cursor = Some(util::cursor(&json!({
+        "filter":signature,"checkpoint":p.saved_context.checkpoint_id,"offset":p.fixed_content_page.offset + count as u32
+    }))?);
+    Ok(util::payload_bytes(p)? + sizes.delta(count))
+}
+
+fn commit_fixed_page(
+    p: &mut ResumePackage,
+    mut knowledge: Vec<FixedKnowledge>,
+    mut evidence: Vec<FixedEvidence>,
+    count: usize,
+    signature: &str,
+) -> Result<()> {
+    let total = knowledge.len() + evidence.len();
+    if count >= total {
+        p.saved_context.fixed_knowledge = knowledge;
+        p.saved_context.fixed_evidence = evidence;
+        p.fixed_content_page.returned = total as u32;
+        p.has_more = false;
+        p.next_cursor = None;
+    } else {
+        let k_take = count.min(knowledge.len());
+        let e_take = count.saturating_sub(knowledge.len());
+        knowledge.truncate(k_take);
+        evidence.truncate(e_take);
+        p.saved_context.fixed_knowledge = knowledge;
+        p.saved_context.fixed_evidence = evidence;
+        p.fixed_content_page.returned = count as u32;
+        p.has_more = true;
+        p.next_cursor = Some(util::cursor(&json!({
+            "filter":signature,"checkpoint":p.saved_context.checkpoint_id,"offset":p.fixed_content_page.offset + count as u32
+        }))?);
+    }
+    Ok(())
+}
+
+/// Find the largest fixed-body count that fits `budget` without cloning any body vectors.
+/// Caller guarantees `p.saved_context.fixed_knowledge` and `fixed_evidence` are empty.
+fn find_fitting_fixed_count(
+    p: &mut ResumePackage,
+    sizes: &FixedBodySizes,
+    signature: &str,
+    budget: u32,
+    try_full: bool,
+) -> Result<Option<usize>> {
+    let remaining = sizes.total_count();
+    if try_full && full_page_bytes(p, sizes)? <= budget as usize {
+        return Ok(Some(remaining));
+    }
+    if remaining > 1 {
+        let added = omit_once(p, ResumeSection::FixedReferenceBodies);
+        let mut low = 0usize;
+        let mut high = remaining;
+        while low + 1 < high {
+            let count = (low + high) / 2;
+            if partial_page_bytes(p, sizes, count, signature)? <= budget as usize {
+                low = count;
+            } else {
+                high = count;
+            }
+        }
+        if low > 0 {
+            return Ok(Some(low));
+        }
+        if added {
+            p.omitted_sections.pop();
+            p.omitted_categories.pop();
+        }
+    }
+    p.fixed_content_page.returned = 0;
+    p.has_more = false;
+    p.next_cursor = None;
+    Ok(None)
+}
+
 fn fit_resume(
     mut p: ResumePackage,
     related_more: bool,
@@ -458,11 +598,17 @@ fn fit_resume(
     if related_more {
         omit(&mut p, ResumeSection::RelatedContext);
     }
-    if p.view != ResumeView::Compact {
-        p.fixed_content_page.returned = (total - offset) as u32;
-        p.saved_context.fixed_knowledge = knowledge;
-        p.saved_context.fixed_evidence = evidence;
-        if fits(&p)? {
+    let has_fixed_bodies = p.view != ResumeView::Compact && offset < total;
+    let sizes = if has_fixed_bodies {
+        Some(FixedBodySizes::new(&knowledge, &evidence)?)
+    } else {
+        None
+    };
+
+    if let Some(sizes) = &sizes {
+        let remaining = sizes.total_count();
+        if full_page_bytes(&mut p, sizes)? <= budget as usize {
+            commit_fixed_page(&mut p, knowledge, evidence, remaining, signature)?;
             return Ok(p);
         }
         if !p.related_context.is_empty() {
@@ -470,56 +616,65 @@ fn fit_resume(
             if !related_more {
                 omit(&mut p, ResumeSection::RelatedContext);
             }
-            if fits(&p)? {
+            if full_page_bytes(&mut p, sizes)? <= budget as usize {
+                commit_fixed_page(&mut p, knowledge, evidence, remaining, signature)?;
                 return Ok(p);
             }
         }
-        knowledge = std::mem::take(&mut p.saved_context.fixed_knowledge);
-        evidence = std::mem::take(&mut p.saved_context.fixed_evidence);
-    }
-    p.fixed_content_page.returned = 0;
-    if offset < total {
-        omit(&mut p, ResumeSection::FixedReferenceBodies);
-    }
-    if p.view != ResumeView::Compact && offset + 1 < total {
-        // The full page has already been tried. Partial pages share the same omission and cursor overhead.
-        let mut low = 0;
-        let mut high = total - offset;
-        while low + 1 < high {
-            let count = (low + high) / 2;
-            fill_fixed_page(&mut p, &knowledge, &evidence, count, signature)?;
-            if fits(&p)? {
-                low = count;
-            } else {
-                high = count;
-            }
-        }
-        if low > 0 {
-            fill_fixed_page(&mut p, &knowledge, &evidence, low, signature)?;
+        // Full page already tested against this exact shell; skip redundant full check.
+        if let Some(count) = find_fitting_fixed_count(&mut p, sizes, signature, budget, false)? {
+            commit_fixed_page(&mut p, knowledge, evidence, count, signature)?;
             return Ok(p);
         }
-        p.saved_context.fixed_knowledge.clear();
-        p.saved_context.fixed_evidence.clear();
+        if !p.saved_context.snapshot.attempts.is_empty() {
+            p.saved_context.snapshot.attempts.clear();
+            omit(&mut p, ResumeSection::HistoricalAttempts);
+            if let Some(count) = find_fitting_fixed_count(&mut p, sizes, signature, budget, true)? {
+                commit_fixed_page(&mut p, knowledge, evidence, count, signature)?;
+                return Ok(p);
+            }
+        }
+        if !p.saved_context.snapshot.verifications.is_empty() {
+            p.saved_context.snapshot.verifications.clear();
+            omit(&mut p, ResumeSection::HistoricalVerifications);
+            if let Some(count) = find_fitting_fixed_count(&mut p, sizes, signature, budget, true)? {
+                commit_fixed_page(&mut p, knowledge, evidence, count, signature)?;
+                return Ok(p);
+            }
+        }
+    } else {
         p.fixed_content_page.returned = 0;
-        p.has_more = false;
-        p.next_cursor = None;
-    }
-    if p.view != ResumeView::Compact && fits(&p)? {
-        return Ok(p);
-    }
-    if !p.saved_context.snapshot.attempts.is_empty() {
-        p.saved_context.snapshot.attempts.clear();
-        omit(&mut p, ResumeSection::HistoricalAttempts);
-    }
-    if p.view != ResumeView::Compact && fits(&p)? {
-        return Ok(p);
-    }
-    if !p.saved_context.snapshot.verifications.is_empty() {
-        p.saved_context.snapshot.verifications.clear();
-        omit(&mut p, ResumeSection::HistoricalVerifications);
-    }
-    if fits(&p)? {
-        return Ok(p);
+        if offset < total {
+            omit(&mut p, ResumeSection::FixedReferenceBodies);
+        }
+        if p.view != ResumeView::Compact {
+            if fits(&p)? {
+                return Ok(p);
+            }
+            if !p.related_context.is_empty() {
+                p.related_context.clear();
+                if !related_more {
+                    omit(&mut p, ResumeSection::RelatedContext);
+                }
+                if fits(&p)? {
+                    return Ok(p);
+                }
+            }
+        }
+        if !p.saved_context.snapshot.attempts.is_empty() {
+            p.saved_context.snapshot.attempts.clear();
+            omit(&mut p, ResumeSection::HistoricalAttempts);
+        }
+        if p.view != ResumeView::Compact && fits(&p)? {
+            return Ok(p);
+        }
+        if !p.saved_context.snapshot.verifications.is_empty() {
+            p.saved_context.snapshot.verifications.clear();
+            omit(&mut p, ResumeSection::HistoricalVerifications);
+        }
+        if fits(&p)? {
+            return Ok(p);
+        }
     }
     // Tiny metadata fields can cost less than their omission markers. Keep only reductions
     // that actually save bytes, so the budget error gives a usable minimum on retry.
@@ -557,6 +712,9 @@ fn fit_resume(
         (ResumeSection::FixedReferences, |p| {
             p.saved_context.knowledge_refs.clear();
             p.saved_context.evidence_refs.clear();
+            p.omitted_sections
+                .retain(|s| *s != ResumeSection::ReferencePurposes);
+            p.omitted_categories.retain(|c| c.0 != "reference_purposes");
         }),
         (ResumeSection::SnapshotMetadata, |p| {
             let snapshot = &mut p.saved_context.snapshot;
@@ -575,29 +733,45 @@ fn fit_resume(
         if candidate_bytes < bytes {
             p = candidate;
             bytes = candidate_bytes;
-            if bytes <= budget as usize {
+            if let Some(sizes) = &sizes {
+                if let Some(count) =
+                    find_fitting_fixed_count(&mut p, sizes, signature, budget, true)?
+                {
+                    commit_fixed_page(&mut p, knowledge, evidence, count, signature)?;
+                    return Ok(p);
+                }
+                bytes = util::payload_bytes(&p)?;
+            } else if bytes <= budget as usize {
                 break;
             }
         }
     }
+    if let Some(sizes) = &sizes {
+        let remaining = sizes.total_count();
+        let full_bytes = full_page_bytes(&mut p, sizes)?;
+        let mut use_partial = false;
+        if remaining > 1 {
+            let added = omit_once(&mut p, ResumeSection::FixedReferenceBodies);
+            let partial_bytes = partial_page_bytes(&mut p, sizes, 1, signature)?;
+            if partial_bytes < full_bytes {
+                use_partial = true;
+            } else if added {
+                p.omitted_sections.pop();
+                p.omitted_categories.pop();
+            }
+        }
+        let chosen = if use_partial { 1 } else { remaining };
+        commit_fixed_page(&mut p, knowledge, evidence, chosen, signature)?;
+    }
     Ok(p)
 }
 
-fn fill_fixed_page(
-    p: &mut ResumePackage,
-    knowledge: &[FixedKnowledge],
-    evidence: &[FixedEvidence],
-    count: usize,
-    signature: &str,
-) -> Result<()> {
-    p.saved_context.fixed_knowledge = knowledge[..count.min(knowledge.len())].to_vec();
-    p.saved_context.fixed_evidence = evidence[..count.saturating_sub(knowledge.len())].to_vec();
-    p.fixed_content_page.returned = count as u32;
-    p.has_more = true;
-    p.next_cursor = Some(util::cursor(&json!({
-        "filter":signature,"checkpoint":p.saved_context.checkpoint_id,"offset":p.fixed_content_page.offset + count as u32
-    }))?);
-    Ok(())
+fn omit_once(p: &mut ResumePackage, section: ResumeSection) -> bool {
+    if p.omitted_sections.contains(&section) {
+        return false;
+    }
+    omit(p, section);
+    true
 }
 
 fn omit(p: &mut ResumePackage, section: ResumeSection) {

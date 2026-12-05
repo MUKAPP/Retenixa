@@ -178,6 +178,37 @@ fn render(
         attempt,
     })
 }
+fn cmp_path_with_slash(path: &str, prefix: &str) -> std::cmp::Ordering {
+    let pb = path.as_bytes();
+    let xb = prefix.as_bytes();
+    let shared = pb.len().min(xb.len());
+    match pb[..shared].cmp(&xb[..shared]) {
+        std::cmp::Ordering::Equal => {
+            if pb.len() <= xb.len() {
+                std::cmp::Ordering::Less
+            } else {
+                pb[xb.len()].cmp(&b'/')
+            }
+        }
+        other => other,
+    }
+}
+
+fn observed_covers_prefix(observed: &[String], prefix: &str) -> bool {
+    if observed
+        .binary_search_by(|o| o.as_str().cmp(prefix))
+        .is_ok()
+    {
+        return true;
+    }
+    let idx = observed.partition_point(|o| cmp_path_with_slash(o, prefix).is_lt());
+    observed.get(idx).is_some_and(|o| {
+        o.len() > prefix.len()
+            && o.as_bytes()[..prefix.len()] == *prefix.as_bytes()
+            && o.as_bytes()[prefix.len()] == b'/'
+    })
+}
+
 impl Service {
     pub(super) fn related_knowledge(
         &self,
@@ -187,16 +218,14 @@ impl Service {
         pins: &[KnowledgeReference],
         limit: usize,
     ) -> Result<(Vec<RelatedKnowledge>, bool)> {
-        let mut paths = std::collections::BTreeSet::new();
-        for path in snapshot
+        let mut observed_files: Vec<String> = snapshot
             .workspace
             .related_files
             .iter()
             .filter_map(|file| prefix(&file.path.0).ok())
-        {
-            paths.extend(path.match_indices('/').map(|(at, _)| path[..at].to_owned()));
-            paths.insert(path);
-        }
+            .collect();
+        observed_files.sort();
+        observed_files.dedup();
         let blockers = snapshot
             .blockers
             .iter()
@@ -205,12 +234,32 @@ impl Service {
             .collect::<Vec<_>>()
             .join(" ");
         let terms = search::fts_query(&blockers);
-        if paths.is_empty() && pins.is_empty() && terms.is_none() {
+        if observed_files.is_empty() && pins.is_empty() && terms.is_none() {
             return Ok((Vec::new(), false));
         }
-        let mut conn = self.store.connect()?;
+        let mut conn = self.store.connect_query()?;
         let tx = conn.transaction()?;
         self.access(&tx, context, false)?;
+        let mut paths = std::collections::BTreeSet::new();
+        if !observed_files.is_empty() {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT p.path \
+                 FROM search_documents d \
+                 JOIN search_document_paths p ON p.row_id=d.row_id \
+                 WHERE d.project_id=?1 AND d.kind='knowledge' AND d.status='active'",
+            )?;
+            let mut rows = stmt.query(params![a.project])?;
+            while let Some(row) = rows.next()? {
+                let candidate: String = row.get(0)?;
+                if observed_covers_prefix(&observed_files, &candidate) {
+                    paths.insert(candidate);
+                }
+            }
+        }
+        if paths.is_empty() && pins.is_empty() && terms.is_none() {
+            tx.commit()?;
+            return Ok((Vec::new(), false));
+        }
         let sql = format!(
             r#"
             WITH observed(path) AS MATERIALIZED (SELECT value FROM json_each(:paths)),
@@ -302,7 +351,7 @@ impl Service {
         if terms.len() > 256 {
             return Err(DomainError::invalid("搜索分词超过 256 项，请缩短查询"));
         }
-        let mut conn = self.store.connect()?;
+        let mut conn = self.store.connect_query()?;
         let tx = conn.transaction()?;
         let a = self.access(&tx, &input.context_id.0, false)?;
         let workspace = input

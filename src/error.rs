@@ -77,6 +77,11 @@ impl From<rusqlite::Error> for DomainError {
             {
                 Self::storage("SQLite 有界等待已耗尽")
             }
+            rusqlite::Error::SqliteFailure(e, _)
+                if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+            {
+                Self::storage("SQLite 查询超过时间限制（interrupted）")
+            }
             _ => Self::new(
                 ErrorCode::StorageFailure,
                 format!("SQLite 操作失败：{error}"),

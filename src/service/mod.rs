@@ -44,17 +44,17 @@ impl Service {
             return Err(DomainError::invalid("请求超过 1MiB"));
         }
         match op {
-            "context_open" => self.open_context(util::parse(input)?),
-            "task_create" => self.create_task(util::parse(input)?),
-            "task_claim" => self.claim_task(util::parse(input)?),
-            "task_release" => self.release_task(util::parse(input)?),
-            "checkpoint_save" => self.save_checkpoint(util::parse(input)?),
-            "knowledge_write" => self.write_knowledge(util::parse(input)?),
-            "context_resume" => self.resume(util::parse(input)?),
-            "request_get" => self.request_get(util::parse(input)?),
-            "memory_get" => self.memory_get(util::parse(input)?),
-            "memory_search" => self.memory_search(util::parse(input)?),
-            "task_list" => self.task_list(util::parse(input)?),
+            "context_open" => self.open_context(serde_json::from_value(input)?),
+            "task_create" => self.create_task(serde_json::from_value(input)?),
+            "task_claim" => self.claim_task(serde_json::from_value(input)?),
+            "task_release" => self.release_task(serde_json::from_value(input)?),
+            "checkpoint_save" => self.save_checkpoint(serde_json::from_value(input)?),
+            "knowledge_write" => self.write_knowledge(serde_json::from_value(input)?),
+            "context_resume" => self.resume(serde_json::from_value(input)?),
+            "request_get" => self.request_get(serde_json::from_value(input)?),
+            "memory_get" => self.memory_get(serde_json::from_value(input)?),
+            "memory_search" => self.memory_search(serde_json::from_value(input)?),
+            "task_list" => self.task_list(serde_json::from_value(input)?),
             _ => Err(DomainError::invalid("工具未在当前阶段实现")),
         }
     }
@@ -177,7 +177,7 @@ impl Service {
         Ok((a, result))
     }
     fn request_get(&self, input: RequestGetInput) -> Result<Value> {
-        let mut db = self.store.connect()?;
+        let mut db = self.store.connect_query()?;
         let tx = db.transaction()?;
         let conn = &tx;
         let a = self.access(conn, &input.context_id.0, false)?;

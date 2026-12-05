@@ -112,7 +112,7 @@ impl Service {
         if !(1..=100).contains(&input.limit) {
             return Err(DomainError::invalid("task_list.limit 范围 1—100"));
         }
-        let mut db = self.store.connect()?;
+        let mut db = self.store.connect_query()?;
         let tx = db.transaction()?;
         let conn = &tx;
         let a = self.access(conn, &input.context_id.0, false)?;

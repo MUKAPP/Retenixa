@@ -4,7 +4,7 @@
 
 ## 数据目录与日常维护
 
-默认数据目录为 Windows 的 `%LOCALAPPDATA%/Retenixa`，可通过 `--data-dir` 指定绝对路径。服务启动 `serve` 时自动初始化数据库，数据不写入项目仓库。
+默认数据目录：Windows 为 `%LOCALAPPDATA%/Retenixa`；macOS 为 `$HOME/Library/Application Support/Retenixa`；其他 Unix 优先使用绝对路径 `$XDG_DATA_HOME/retenixa`，否则使用 `$HOME/.local/share/retenixa`。可通过 `--data-dir` 显式指定绝对路径。`--help`、`--version`、`schema`、`locate` 与 `host-init` 无需默认数据目录即可运行。服务启动 `serve` 时自动初始化数据库，数据不写入项目仓库。
 
 - **存储要求**：请将数据库保存在本机磁盘，切勿将活动数据库作为普通文件放在网盘同步目录或网络共享中并发使用。
 - **敏感信息**：不要将密码、访问令牌、密钥或恢复码写进记忆，仅记录必要的配置位置和脱敏现象。
@@ -30,7 +30,14 @@ retenixa.exe reindex --data-dir D:/Data/Retenixa
 
 # 导出当前工具与数据契约的 JSON Schema
 retenixa.exe schema
+
+# 只读输出项目身份（不打开或初始化数据库）
+retenixa.exe locate --workspace-path D:/Projects/example
 ```
+
+备份输出父目录必须已经存在，且父目录及其祖先由当前可信用户或系统管理；操作期间不要重命名或替换这些路径。Unix 会拒绝不可信所有者及允许组／其他用户写入的非 sticky 祖先目录。Windows 按同一可信用户的目录／ACL 边界运行，不支持其他账户可以重定向路径的共享目录。
+
+备份先在输出卷创建私有暂存目录，完成 SQLite 一致性备份、完整性校验和文件同步，再原子发布到最终路径；已有文件、目录或符号链接不会被覆盖。文件系统须支持相应权限及原子不覆盖发布；不支持时返回错误，不退回向最终路径逐步复制。正常退出会清理本次已知暂存文件和空目录，遇到意外内容会保留供核对。
 
 ## 普通目录初始化 Git 与项目整合（`project-merge`）
 

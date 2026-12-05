@@ -58,17 +58,155 @@ fn copy(src: &Connection, dest: &mut Connection) -> Result<()> {
         }
     }
 }
+/// Backup paths must stay under directories managed by this user or the system.
+/// A private staging directory protects database contents before atomic publication.
+fn trusted_backup_parent(path: &Path) -> Result<std::path::PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| DomainError::invalid("备份输出路径缺少父目录"))?;
+    let parent = std::fs::canonicalize(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = unsafe { libc::geteuid() };
+        for ancestor in parent.ancestors() {
+            let meta = std::fs::metadata(ancestor)?;
+            if (meta.uid() != uid && meta.uid() != 0)
+                || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
+            {
+                return Err(DomainError::invalid(
+                    "备份输出目录及其祖先须由当前用户或系统管理，且不允许其他用户重定向路径",
+                ));
+            }
+        }
+    }
+    Ok(parent)
+}
+
+struct StagingDirCleanup(std::path::PathBuf);
+impl Drop for StagingDirCleanup {
+    fn drop(&mut self) {
+        // Only our known files belong to this operation. Preserve unexpected contents.
+        for name in [
+            "backup.sqlite3",
+            "backup.sqlite3-journal",
+            "backup.sqlite3-wal",
+            "backup.sqlite3-shm",
+        ] {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+fn create_private_staging_dir(parent: &Path) -> Result<StagingDirCleanup> {
+    let path = parent.join(format!(".retenixa-backup-{}", util::id()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&path)?;
+    let cleanup = StagingDirCleanup(path);
+    permissions::secure_dir(&cleanup.0)?;
+    Ok(cleanup)
+}
+
+#[cfg(windows)]
+fn publish_no_overwrite(source: &Path, target: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let src: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // No MOVEFILE_REPLACE_EXISTING: an existing file, directory or symlink is never replaced.
+    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn publish_no_overwrite(source: &Path, target: &Path) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let src = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| DomainError::invalid("暂存路径含空字节"))?;
+    let dst = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| DomainError::invalid("备份输出路径含空字节"))?;
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            src.as_ptr(),
+            libc::AT_FDCWD,
+            dst.as_ptr(),
+            1u32,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(
+        err.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    ) {
+        std::fs::hard_link(source, target)?;
+        return Ok(());
+    }
+    Err(err.into())
+}
+
+#[cfg(target_os = "macos")]
+fn publish_no_overwrite(source: &Path, target: &Path) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let src = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| DomainError::invalid("暂存路径含空字节"))?;
+    let dst = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| DomainError::invalid("备份输出路径含空字节"))?;
+    if unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+        std::fs::hard_link(source, target)?;
+        return Ok(());
+    }
+    Err(err.into())
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn publish_no_overwrite(source: &Path, target: &Path) -> Result<()> {
+    std::fs::hard_link(source, target)?;
+    Ok(())
+}
+
 pub(crate) fn new_backup(src: &Connection, path: &Path) -> Result<()> {
     if !path.is_absolute() {
         return Err(DomainError::invalid("备份输出必须绝对路径"));
     }
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    permissions::secure_file(path)?;
-    drop(file);
-    let mut dest = Connection::open(path)?;
+    let parent = trusted_backup_parent(path)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| DomainError::invalid("备份输出缺少文件名"))?;
+    let target = parent.join(name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(_) => return Err(DomainError::invalid("备份输出路径已存在")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let staging = create_private_staging_dir(&parent)?;
+    let source_path = staging.0.join("backup.sqlite3");
+    let file = permissions::create_secure_file(&source_path)?;
+    let mut dest = Connection::open_with_flags(&source_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     copy(src, &mut dest)?;
     verify(&dest)?;
-    drop(dest);
+    dest.close().map_err(|(_, e)| DomainError::from(e))?;
+    file.sync_all()?;
+    drop(file);
+    // Publication is the commit point. Cleanup afterwards cannot turn success into failure.
+    publish_no_overwrite(&source_path, &target)?;
     Ok(())
 }
 pub fn backup(store: &Store, path: &Path) -> Result<Value> {

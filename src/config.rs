@@ -4,6 +4,7 @@ pub enum Command {
     Serve,
     Web {
         port: u16,
+        require_token: bool,
     },
     Doctor,
     Schema,
@@ -94,8 +95,16 @@ impl Config {
         let mut values = BTreeMap::new();
         let mut confirmed = false;
         let mut merge_confirmed = false;
+        let mut require_web_token = false;
         while let Some(flag) = args.next() {
             let flag = flag.into_string().map_err(|_| "参数名必须 UTF-8")?;
+            if flag == "--require-web-token" {
+                if require_web_token || verb != "web" {
+                    return Err("--require-web-token 仅用于 web，且不可重复".into());
+                }
+                require_web_token = true;
+                continue;
+            }
             if flag == "--confirm-project-merge" {
                 if merge_confirmed {
                     return Err("重复确认标志".into());
@@ -155,6 +164,7 @@ impl Config {
                 workspace: path("--workspace-path", true)?.unwrap(),
             },
             "web" => Command::Web {
+                require_token: require_web_token,
                 port: values
                     .remove("--port")
                     .map(|value| {

@@ -13,16 +13,13 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[derive(Clone)]
 struct App {
     root: PathBuf,
-    store: Arc<Mutex<Option<ReadStore>>>,
+    token: String,
     authority: String,
     requests: Arc<Semaphore>,
 }
@@ -61,16 +58,7 @@ impl App {
         let state = self.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let store = {
-                let mut guard = state
-                    .store
-                    .lock()
-                    .map_err(|_| DomainError::storage("只读连接状态不可用"))?;
-                if guard.is_none() {
-                    *guard = ReadStore::open(&state.root)?;
-                }
-                guard.clone()
-            };
+            let store = ReadStore::open(&state.root)?;
             work(store)
         })
         .await
@@ -94,19 +82,28 @@ async fn projects(
     State(app): State<App>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, WebError> {
-    app.read(move |store| readstore::projects(&required(store)?.connect()?, &query))
-        .await
+    app.read(move |store| {
+        let store = required(store)?;
+        readstore::projects(&store.connect()?, &query)
+    })
+    .await
 }
 async fn project(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>, WebError> {
-    app.read(move |store| readstore::project(&required(store)?.connect()?, &id))
-        .await
+    app.read(move |store| {
+        let store = required(store)?;
+        readstore::project(&store.connect()?, &id)
+    })
+    .await
 }
 async fn records(
     State(app): State<App>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, WebError> {
-    app.read(move |store| readstore::records(&required(store)?.connect()?, &query))
-        .await
+    app.read(move |store| {
+        let store = required(store)?;
+        readstore::records(&store.connect()?, &query)
+    })
+    .await
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -119,13 +116,8 @@ async fn detail(
     Query(query): Query<DetailQuery>,
 ) -> Result<Json<Value>, WebError> {
     app.read(move |store| {
-        readstore::detail(
-            &required(store)?.connect()?,
-            &project,
-            &kind,
-            &id,
-            query.revision,
-        )
+        let store = required(store)?;
+        readstore::detail(&store.connect()?, &project, &kind, &id, query.revision)
     })
     .await
 }
@@ -150,6 +142,19 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
         WebError(StatusCode::FORBIDDEN, "只允许从本机查看器地址访问".into()).into_response()
     } else if req.method() != axum::http::Method::GET && req.method() != axum::http::Method::HEAD {
         WebError(StatusCode::METHOD_NOT_ALLOWED, "查看器仅支持读取".into()).into_response()
+    } else if req.uri().path().starts_with("/api/")
+        && req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            != Some(app.token.as_str())
+    {
+        WebError(
+            StatusCode::UNAUTHORIZED,
+            "访问能力已失效，请重新打开终端输出的完整地址".into(),
+        )
+        .into_response()
     } else {
         next.run(req).await
     };
@@ -161,13 +166,28 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     response
 }
-pub async fn serve(root: PathBuf, port: u16) -> AppResult<()> {
+pub async fn serve(root: PathBuf, port: u16, require_token: bool) -> AppResult<()> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     let authority = listener.local_addr()?.to_string();
+    let supplied_token = match std::env::var("RETENIXA_WEB_TOKEN") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) if !require_token => None,
+        Err(_) => return Err("查看器要求有效的私有环境访问能力".into()),
+    };
+    let token = supplied_token.clone().unwrap_or_else(|| {
+        format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        )
+    });
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("RETENIXA_WEB_TOKEN 必须为 64 位十六进制访问能力".into());
+    }
     let state = App {
         root,
         authority: authority.clone(),
-        store: Arc::new(Mutex::new(None)),
+        token: token.clone(),
         requests: Arc::new(Semaphore::new(8)),
     };
     let app = Router::new()
@@ -190,6 +210,15 @@ pub async fn serve(root: PathBuf, port: u16) -> AppResult<()> {
             }),
         )
         .route(
+            "/theme.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/theme.js"),
+                )
+            }),
+        )
+        .route(
             "/style.css",
             get(|| async {
                 (
@@ -206,7 +235,11 @@ pub async fn serve(root: PathBuf, port: u16) -> AppResult<()> {
         .fallback(|| async { WebError(StatusCode::NOT_FOUND, "页面或接口不存在".into()) })
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
-    println!("Retenixa 只读记忆查看器：http://{authority}/");
+    if supplied_token.is_some() {
+        println!("Retenixa 只读记忆查看器：http://{authority}/");
+    } else {
+        println!("Retenixa 只读记忆查看器：http://{authority}/#access_token={token}");
+    }
     println!("仅本机可访问；按 Ctrl+C 退出。");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {

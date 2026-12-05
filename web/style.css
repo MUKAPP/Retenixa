@@ -57,6 +57,10 @@
   box-sizing: border-box;
 }
 
+:root[data-embedded="true"] #theme {
+  display: none;
+}
+
 body {
   margin: 0;
   background: var(--bg);

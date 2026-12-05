@@ -59,7 +59,18 @@ window.__ModuleLoader__.load({
     function syncIframeTheme(iframe, isDark) {
       try {
         const root = iframe?.contentDocument?.documentElement;
-        if (root) root.dataset.theme = isDark ? 'dark' : 'light';
+        if (root) {
+          const theme = isDark ? 'dark' : 'light';
+          root.dataset.theme = theme;
+          root.dataset.embedded = 'true';
+          const brand = iframe.contentDocument.querySelector('.brand');
+          if (brand) {
+            const target = new URL(brand.href);
+            target.searchParams.set('theme', theme);
+            target.searchParams.set('embedded', '1');
+            brand.href = target.href;
+          }
+        }
       } catch {
         // Ignore while frame is loading or inaccessible.
       }
@@ -149,7 +160,7 @@ window.__ModuleLoader__.load({
             if (body?.ok === true && body.state === 'ready') {
               const currentDataDir = typeof body.dataDir === 'string' ? body.dataDir : '';
               activeDataDirRef.current = currentDataDir;
-              setIframeSrc(`${VIEWER_BASE}${loadSavedHash(currentDataDir)}`);
+              setIframeSrc(`${VIEWER_BASE}?embedded=1&theme=${isHostDarkTheme() ? 'dark' : 'light'}${loadSavedHash(currentDataDir)}`);
               setFrameRev(n => n + 1);
               setView({status: 'ready', message: ''});
               return;

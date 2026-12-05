@@ -1,6 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { cleanedEnv } from './index.js';
 
 export const WEB_PROXY_PREFIX = '/retenixa-ui';
@@ -21,6 +22,17 @@ const HOP_BY_HOP = new Set([
   'transfer-encoding',
   'upgrade',
 ]);
+
+function probeStatus(port, token) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ host: '127.0.0.1', port, path: '/api/v1/source', method: 'HEAD',
+      headers: { host: '127.0.0.1:' + port, ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      timeout: 2000 }, response => { response.resume(); resolve(response.statusCode); });
+    request.once('timeout', () => request.destroy(new Error('鉴权握手超时')));
+    request.once('error', reject);
+    request.end();
+  });
+}
 
 function sendJson(res, status, payload, headOnly = false) {
   if (res.headersSent || res.destroyed) return;
@@ -184,7 +196,9 @@ export function createWebViewerProxy({ getConfig, logger }) {
       let settled = false;
       let stdoutBuf = '';
       let stderrBuf = '';
+      let probing = false;
       let child;
+      const token = randomBytes(32).toString('hex');
       const fail = (message) => {
         if (settled) return;
         settled = true;
@@ -194,8 +208,8 @@ export function createWebViewerProxy({ getConfig, logger }) {
         reject(new Error(message));
       };
       try {
-        child = spawn(cfg.command, ['web', '--port', '0', '--data-dir', cfg.dataDir], {
-          env: cleanedEnv(),
+        child = spawn(cfg.command, ['web', '--require-web-token', '--port', '0', '--data-dir', cfg.dataDir], {
+          env: cleanedEnv({ RETENIXA_WEB_TOKEN: token }),
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -211,13 +225,27 @@ export function createWebViewerProxy({ getConfig, logger }) {
       }, STARTUP_TIMEOUT_MS);
       timer.unref?.();
 
-      const onStdout = (chunk) => {
-        if (settled) return;
+      const onStdout = async (chunk) => {
+        if (settled || probing) return;
         if (stdoutBuf.length < MAX_STDOUT_BUFFER) {
           stdoutBuf += chunk.toString('utf8');
         }
         const match = stdoutBuf.match(/http:\/\/(127\.0\.0\.1:(\d+))\//);
         if (!match) return;
+        probing = true;
+        try {
+          if (await probeStatus(Number(match[2])) !== 401) {
+            throw new Error('核心未拒绝缺少访问能力的请求，请升级核心');
+          }
+          const authorized = await probeStatus(Number(match[2]), token);
+          if (authorized === 401 || authorized === 403) {
+            throw new Error('核心未接受私有访问能力，请核对核心版本');
+          }
+        } catch (error) {
+          fail('Retenixa 查看器鉴权握手失败：' + error.message);
+          return;
+        }
+        if (settled) return;
         settled = true;
         clearTimeout(timer);
         child.stdout?.off('data', onStdout);
@@ -236,6 +264,7 @@ export function createWebViewerProxy({ getConfig, logger }) {
           child,
           authority: match[1],
           port: Number(match[2]),
+          token,
           dataDir: cfg.dataDir,
           signature: cfg.signature,
         };
@@ -317,6 +346,7 @@ export function createWebViewerProxy({ getConfig, logger }) {
     const headOnly = req.method === 'HEAD';
     const headers = {
       host: upstream.authority,
+      authorization: 'Bearer ' + upstream.token,
       accept: req.headers.accept ?? '*/*',
     };
     if (typeof req.headers['accept-language'] === 'string') {

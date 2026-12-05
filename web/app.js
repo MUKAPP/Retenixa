@@ -1,4 +1,23 @@
 const $ = (id) => document.getElementById(id);
+const ACCESS_STORAGE_KEY = 'retenixa:access:' + location.origin;
+let accessToken = '';
+function consumeAccessToken() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (!params.has('access_token')) return false;
+  const candidate = params.get('access_token') || '';
+  accessToken = /^[a-f0-9]{64}$/i.test(candidate) ? candidate : '';
+  try {
+    if (accessToken) sessionStorage.setItem(ACCESS_STORAGE_KEY, accessToken);
+    else sessionStorage.removeItem(ACCESS_STORAGE_KEY);
+  } catch {}
+  params.delete('access_token');
+  const routeHash = params.toString();
+  history.replaceState(null, '', location.pathname + location.search + (routeHash ? '#' + routeHash : ''));
+  return true;
+}
+if (!consumeAccessToken()) {
+  try { accessToken = sessionStorage.getItem(ACCESS_STORAGE_KEY) || ''; } catch {}
+}
 
 const KINDS = {
   tasks: '任务',
@@ -138,6 +157,7 @@ let state = readRoute();
 let listController;
 let detailController;
 let projectController;
+let refreshController;
 let activeListKey = '';
 let loadedProjectId = null;
 let nextCursor = null;
@@ -247,8 +267,9 @@ function appendHighlighted(target, text, query) {
     target.textContent = str;
     return;
   }
-  const lower = str.toLowerCase();
-  const needle = query.toLowerCase();
+  const asciiLower = value => value.replace(/[A-Z]/g, ch => ch.toLowerCase());
+  const lower = asciiLower(str);
+  const needle = asciiLower(query);
   if (!needle) {
     target.textContent = str;
     return;
@@ -323,6 +344,7 @@ async function api(path, query = {}, signal) {
   const response = await fetch(url('api/v1/' + path, query), {
     signal,
     cache: 'no-store',
+    headers: accessToken ? { Authorization: 'Bearer ' + accessToken } : {},
   });
   let body;
   try {
@@ -1163,8 +1185,12 @@ async function loadRelated(target, query, signal, currentMatch = null) {
   more.hidden = true;
   target.append(more);
   let cursor = null;
+  let errorNotice;
 
   async function load() {
+    errorNotice?.remove();
+    errorNotice = null;
+    more.textContent = '加载更多';
     setLoading(more, true);
     try {
       const page = await api('records', { ...query, limit: 50, cursor }, signal);
@@ -1202,7 +1228,8 @@ async function loadRelated(target, query, signal, currentMatch = null) {
       more.hidden = !page.has_more;
     } catch (e) {
       if (e.name !== 'AbortError') {
-        list.append(el('p', 'notice error', e.message));
+        errorNotice = el('p', 'notice error', e.message);
+        list.append(errorNotice);
         more.textContent = '重试';
         more.hidden = false;
       }
@@ -1271,7 +1298,12 @@ function syncThemeButton() {
 }
 
 async function refresh() {
+  refreshController?.abort();
+  const controller = new AbortController();
+  refreshController = controller;
+  const {signal} = controller;
   clearTimeout(searchTimer);
+  clearTimeout(projectSearchTimer);
   listController?.abort();
   detailController?.abort();
   projectController?.abort();
@@ -1279,7 +1311,8 @@ async function refresh() {
   setLoading($('refresh'), true);
   $('global-message').hidden = true;
   try {
-    const source = await api('source');
+    const source = await api('source', {}, signal);
+    if (signal.aborted) return;
     sourceReady = source.state === 'ready';
     currentDataDir = source.data_dir || '';
     $('data-dir').textContent = formatDataDirTail(currentDataDir);
@@ -1304,14 +1337,16 @@ async function refresh() {
 
     setSourceIndicator('ready', '本地连接 · 只读');
     await loadProjects(true);
+    if (signal.aborted) return;
     await route(true);
   } catch (e) {
+    if (signal.aborted || e.name === 'AbortError') return;
     sourceReady = false;
     setSourceIndicator('error', '连接不可用');
     $('global-message').hidden = false;
     message($('global-message'), e.message, true);
   } finally {
-    setLoading($('refresh'), false);
+    if (refreshController === controller) setLoading($('refresh'), false);
   }
 }
 
@@ -1367,14 +1402,6 @@ $('sort').addEventListener('change', () => {
 $('more').addEventListener('click', () => loadRecords(false));
 $('refresh').addEventListener('click', refresh);
 
-try {
-  const savedTheme = localStorage.getItem('retenixa-theme');
-  if (savedTheme === 'light' || savedTheme === 'dark') {
-    document.documentElement.dataset.theme = savedTheme;
-  }
-} catch {
-  // Ignore storage restrictions.
-}
 syncThemeButton();
 
 const darkMedia = matchMedia('(prefers-color-scheme: dark)');
@@ -1399,9 +1426,20 @@ $('theme').addEventListener('click', () => {
   syncThemeButton();
 });
 
+document.querySelector('.skip')?.addEventListener('click', event => {
+  event.preventDefault();
+  if (state.id && matchMedia('(max-width: 900px)').matches) navigate(emptySelection(), true);
+  $('records').focus();
+  $('records').scrollIntoView({block: 'start'});
+});
+
+const brand = document.querySelector('.brand');
+if (brand) brand.href = location.pathname + location.search;
+
 window.addEventListener('hashchange', () => {
   clearTimeout(searchTimer);
-  route();
+  if (consumeAccessToken()) refresh();
+  else route();
 });
 
 window.addEventListener('keydown', (e) => {

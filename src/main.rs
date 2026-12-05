@@ -17,7 +17,10 @@ async fn main() {
 async fn run() -> AppResult<()> {
     let config = Config::parse(std::env::args_os().skip(1))?;
     match config.command {
-        Command::Web { port } => retenixa::web::serve(config.data_dir, port).await?,
+        Command::Web {
+            port,
+            require_token,
+        } => retenixa::web::serve(config.data_dir, port, require_token).await?,
         Command::Locate { workspace } => {
             println!("{}", retenixa::project::host_identity(&workspace)?);
         }
@@ -127,7 +130,7 @@ async fn run() -> AppResult<()> {
              用法：retenixa <命令> [选项]\n\
              \n\
              命令：\n\
-             \x20 web        启动本地只读查看器；--port <0–65535>，默认自动分配\n\
+             \x20 web        启动本地只读查看器；--port <0–65535>，默认自动分配；--require-web-token 要求宿主私有访问能力\n\
              \x20 serve      启动 stdio MCP 服务，可显式指定 --binding-file\n\
              \x20 doctor     检查数据库引擎、schema、完整性与派生索引状态\n\
              \x20 schema     输出当前工具与数据契约的 JSON schema\n\

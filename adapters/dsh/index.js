@@ -32,41 +32,35 @@ async function writeBinding(file, record) {
 export function cleanedEnv(extra={}) {
   return {...Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('DSH_')&&!/KEY|PASSWORD|SECRET|TOKEN/i.test(k))),...extra};
 }
-async function projectKeys(workspace, dataDir) {
-  const cwd=await fs.realpath(workspace);
-  const env=cleanedEnv();for(const key of ['GIT_DIR','GIT_COMMON_DIR','GIT_WORK_TREE','GIT_INDEX_FILE'])delete env[key];
-  let root, location, mainRoot, bareLocation;
+async function projectKeys(workspace, dataDir, command) {
+  const cwd = await fs.realpath(workspace);
+  let described;
   try {
-    const top=await runFile('git',['-C',cwd,'rev-parse','--show-toplevel'],{env,windowsHide:true});
-    root=top.stdout.trim();
-  } catch(error) {
-    if(typeof error.code!=='number')throw error;
-    for(let ancestor=cwd;;ancestor=path.dirname(ancestor)) {
-      const marker=await fs.lstat(path.join(ancestor,'.git')).catch(error=>{
-        if(error.code!=='ENOENT')throw error;
-        return null;
-      });
-      if(marker)throw new Error('Retenixa Git 现场不可读，不能静默重新登记为非 Git 项目',{cause:error});
-      if(path.dirname(ancestor)===ancestor)break;
-    }
-  }
-  if(root===undefined) {
-    location='path:'+cwd;
-    // Older adapters keyed bare repositories by their Git common directory.
-    const bare=await runFile('git',['-C',cwd,'rev-parse','--is-bare-repository','--path-format=absolute','--git-common-dir'],{env,windowsHide:true}).catch(error=>{
-      if(typeof error.code!=='number')throw error;
-      return null;
+    const result = await runFile(command, ['locate', '--workspace-path', cwd], {
+      env: cleanedEnv(), windowsHide: true, timeout: 60000,
     });
-    const [isBare, common]=bare?.stdout.trim().split(/\r?\n/)??[];
-    if(isBare==='true'&&common)bareLocation='git:'+await fs.realpath(common);
-  } else {
-    const result=await runFile('git',['-C',await fs.realpath(root),'rev-parse','--path-format=absolute','--git-common-dir'],{env,windowsHide:true});
-    const common=await fs.realpath(result.stdout.trim());
-    location='git:'+common;
-    if(path.basename(common)==='.git')mainRoot=await fs.realpath(path.dirname(common));
+    described = JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error('Retenixa 项目身份查询失败；需要核心 0.1.2 或更新版本的 locate 命令。' +
+      (typeof error.stderr === 'string' ? error.stderr.trim() : ''), {cause: error});
   }
-  const key=identity=>hash(JSON.stringify([path.resolve(dataDir),identity]));
-  return {key:key(location),legacyKey:mainRoot?key('path:'+mainRoot):null,bareKey:bareLocation?key(bareLocation):null,mainRoot};
+  if (!described || typeof described.root !== 'string' || !path.isAbsolute(described.root) ||
+      typeof described.identity !== 'string' || !/^(git|path):/.test(described.identity) ||
+      (described.main_root !== null && typeof described.main_root !== 'string') ||
+      (described.bare_identity !== null && (typeof described.bare_identity !== 'string' || !described.bare_identity.startsWith('git:')))) {
+    throw new Error('Retenixa locate 返回了无效的项目身份');
+  }
+  // Keep Node realpath spelling in persisted host keys, including Windows verbatim/UNC paths.
+  const normalizeIdentity = async identity => {
+    const at = identity.indexOf(':');
+    return identity.slice(0, at + 1) + await fs.realpath(identity.slice(at + 1));
+  };
+  const location = await normalizeIdentity(described.identity);
+  const mainRoot = described.main_root === null ? null : await fs.realpath(described.main_root);
+  const bareLocation = described.bare_identity === null ? null : await normalizeIdentity(described.bare_identity);
+  const key = identity => hash(JSON.stringify([path.resolve(dataDir), identity]));
+  return {key: key(location), legacyKey: mainRoot ? key('path:' + mainRoot) : null,
+    bareKey: bareLocation ? key(bareLocation) : null, mainRoot};
 }
 function publicInput(tool) {
   const schema=copy(tool.inputSchema);
@@ -164,7 +158,7 @@ export async function install(ctx,config,requireHost=createRequire(import.meta.u
   }
   const instances=new Set();const installed=new WeakMap();const activeBindings=new Set();
   async function bindingKeyFor(workspace, sessionId) {
-    const keys=await projectKeys(workspace,config.dataDir);
+    const keys=await projectKeys(workspace,config.dataDir,config.command);
     const sessionKey=key=>hash(JSON.stringify([key,sessionId]));
     const primary=sessionKey(keys.key),legacy=keys.legacyKey?sessionKey(keys.legacyKey):null;
     const bare=keys.bareKey?sessionKey(keys.bareKey):null;

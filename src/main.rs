@@ -18,6 +18,9 @@ async fn run() -> AppResult<()> {
     let config = Config::parse(std::env::args_os().skip(1))?;
     match config.command {
         Command::Web { port } => retenixa::web::serve(config.data_dir, port).await?,
+        Command::Locate { workspace } => {
+            println!("{}", retenixa::project::host_identity(&workspace)?);
+        }
         Command::Serve => {
             let store = Store::open(&config.data_dir)?;
             let host = config
@@ -128,6 +131,7 @@ async fn run() -> AppResult<()> {
              \x20 serve      启动 stdio MCP 服务，可显式指定 --binding-file\n\
              \x20 doctor     检查数据库引擎、schema、完整性与派生索引状态\n\
              \x20 schema     输出当前工具与数据契约的 JSON schema\n\
+             \x20 locate     只读输出项目路径身份：--workspace-path <项目绝对路径>\n\
              \x20 backup     创建一致性备份：--output <新备份绝对路径>\n\
              \x20 restore    从备份恢复：--input <备份绝对路径>（必须停止所有使用者）\n\
              \x20 project-merge  离线项目整合：--request-file <绝对路径>，默认只读预演；--confirm-project-merge 执行备份与事务整合\n\
@@ -136,7 +140,7 @@ async fn run() -> AppResult<()> {
              \x20            终端确认：--project <项目 ID> --task <任务 ID> --to <目标 workflow ID> --reason <原因>\n\
              \x20 host-init  建立宿主私有绑定：--binding-file <绝对路径> --host <宿主> --host-session <可信会话 ID>\n\
              \n\
-             通用选项：--data-dir <绝对路径>，省略时使用 %LOCALAPPDATA%/Retenixa\n\
+             通用选项：--data-dir <绝对路径>，省略时使用当前平台的用户数据目录\n\
              不执行快照中的命令；恢复不自动认领或转交。",
             env!("CARGO_PKG_VERSION")
         ),

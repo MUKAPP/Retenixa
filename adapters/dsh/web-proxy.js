@@ -160,8 +160,8 @@ export function createWebViewerProxy({ getConfig, logger }) {
 
   function readConfig() {
     const raw = getConfig() ?? {};
-    const command = typeof raw.command === 'string' ? raw.command.trim() : '';
-    const dataDir = typeof raw.dataDir === 'string' ? raw.dataDir.trim() : '';
+    const command = typeof raw.command === 'string' ? raw.command : '';
+    const dataDir = typeof raw.dataDir === 'string' ? raw.dataDir : '';
     if (!command || !path.isAbsolute(command)) {
       return {
         ok: false,

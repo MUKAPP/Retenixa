@@ -7,7 +7,7 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 | 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.10` |
 | DSH 兼容范围 | `>=0.2.2-rc.1 <0.3.0-0`（不含 `0.3.0` 预发布版） |
 | 已验收 DSH 版本 | `0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3` |
-| 所需 Retenixa 核心版本 | `0.1.1`（目录转 Git 身份迁移与项目整合依赖此版本） |
+| 所需 Retenixa 核心版本 | `0.1.2`（提供只读 `locate` 命令与受控 Git 探测；同时包含 Web 查看器） |
 
 ## 安装与配置
 
@@ -66,7 +66,7 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 | **共享数据目录**（`dataDir`） | 默认 `%LOCALAPPDATA%/Retenixa`（与核心不带 `--data-dir` 一致）；与其他客户端共享记忆时改为同一路径 |
 
 - `command` 未填时组件保持启用，方便直接在表单补齐；填好后自动连接核心服务。
-- `dataDir` 读取自安装宿主进程的 `LOCALAPPDATA`，若读取不到则留空，需手动填写。
+- `dataDir` 与核心保持相同的平台默认值：Windows 使用 `%LOCALAPPDATA%/Retenixa`；macOS 使用 `$HOME/Library/Application Support/Retenixa`；其他 Unix 使用绝对路径 `$XDG_DATA_HOME/retenixa`，否则使用 `$HOME/.local/share/retenixa`。缺少相应环境变量时留空，需手动填写。路径按原值使用，保留目录名中的空格。
 - 保存配置会自动重连已打开的会话，同时保留持久绑定与原请求记录；若其他页面并发修改，将拒绝覆盖并保留当前输入供重新载入。
 
 也可通过当前 profile 的用户补丁（`cordis.patch.yml`）配置（`config` 为整项替换，仅写需要覆盖的字段；省略 `dataDir` 时使用默认值）：
@@ -83,7 +83,7 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 ### 4. 目录绑定与切换行为
 
-- **自动跟随工作目录**：项目目录取自 DSH 的 `workingDirectory` 服务（旧配置中的 `workspacePath` 已不再用于插件绑定）。各会话独立选择目录，切换项目或 worktree 后，下一次工具调用会自动切至对应目录；同一 Git 仓库的 worktree 共享项目身份并保留各自工作区观测。
+- **自动跟随工作目录**：适配器通过核心 `locate --workspace-path` 只读查询身份，Git 探测与超时清理由核心统一执行；该命令不创建记忆数据库。项目目录取自 DSH 的 `workingDirectory` 服务（旧配置中的 `workspacePath` 已不再用于插件绑定）。各会话独立选择目录，切换项目或 worktree 后，下一次工具调用会自动切至对应目录；同一 Git 仓库的 worktree 共享项目身份并保留各自工作区观测。
 - **普通目录初始化 Git**：初始化后沿用原项目及该会话原有的绑定能力与待确认请求。若旧版曾为主目录与 worktree 分别建过项目，请按 [运维、迁移与发布](../../docs/OPERATIONS.md) 中的 `project-merge` 流程预演并整合（插件报错会直接给出源项目、目标项目与原因）。
 - **未确认请求保护**：原目录存在结果未知的请求时，切换目录会被拒绝；请先切回原目录，使用 `pending_requests` / `retry_request` 核查结案后再切换。
 

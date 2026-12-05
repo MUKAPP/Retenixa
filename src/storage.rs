@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 pub const APPLICATION_ID: i64 = 0x52544e58;
 #[derive(Clone)]
 pub struct Store {
@@ -149,6 +149,14 @@ pub(crate) fn migrate_after_search(c: &Connection) -> Result<()> {
             [util::now()],
         )?;
         c.pragma_update(None, "user_version", 6)?;
+    }
+    if (2..=6).contains(&version) {
+        c.execute_batch(include_str!("../migrations/007_read_indexes.sql"))?;
+        c.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES(7,?1)",
+            [util::now()],
+        )?;
+        c.pragma_update(None, "user_version", 7)?;
     }
     Ok(())
 }

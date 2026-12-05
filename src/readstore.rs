@@ -3,10 +3,11 @@ use crate::{
     error::Result,
     storage, util,
 };
-use rusqlite::{Connection, OpenFlags, Params, params, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, Params, functions::FunctionFlags, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
     sync::Arc,
@@ -47,6 +48,41 @@ impl ReadStore {
         )?;
         conn.busy_timeout(Duration::from_millis(750))?;
         conn.pragma_update(None, "query_only", true)?;
+        conn.create_scalar_function(
+            "utc_sort_key",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let raw: Option<String> = ctx.get(0)?;
+                raw.map(|raw| {
+                    chrono::DateTime::parse_from_rfc3339(&raw)
+                        .map(|time| {
+                            time.with_timezone(&chrono::Utc)
+                                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+                        })
+                        .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
+                })
+                .transpose()
+            },
+        )?;
+        conn.create_scalar_function(
+            "bounded_text",
+            3,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let raw = ctx
+                    .get_raw(0)
+                    .as_str()
+                    .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
+                let start: i64 = ctx.get(1)?;
+                let count: i64 = ctx.get(2)?;
+                Ok(raw
+                    .chars()
+                    .skip(start.saturating_sub(1).max(0) as usize)
+                    .take(count.clamp(0, 4256) as usize)
+                    .collect::<String>())
+            },
+        )?;
         let start = Instant::now();
         conn.progress_handler(1000, Some(move || start.elapsed() > Duration::from_secs(5)))?;
         conn.execute_batch("BEGIN")?;
@@ -139,7 +175,7 @@ impl ListQuery {
         let mut filter = self.clone();
         filter.sort = sort.into();
         filter.cursor = None;
-        let filter = util::hash(&serde_json::to_string(&filter)?);
+        let filter = util::hash(format!("readstore-v2:{}", serde_json::to_string(&filter)?));
         let after = match &self.cursor {
             Some(raw) => {
                 let cursor: Cursor = serde_json::from_value(util::decode_cursor(raw)?)?;
@@ -237,7 +273,11 @@ fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
         return None;
     }
     let (head, tail) = path.split_at(prefix.len());
-    if !head.eq_ignore_ascii_case(prefix) {
+    if !(if cfg!(windows) {
+        head.eq_ignore_ascii_case(prefix)
+    } else {
+        head == prefix
+    }) {
         return None;
     }
     if tail.is_empty() {
@@ -282,8 +322,6 @@ pub(crate) fn projects(conn: &Connection, query: &ListQuery) -> Result<Value> {
                 p.id AS project_id,
                 0 AS revision,
                 p.created_at,
-                (SELECT count(*) FROM workspaces w WHERE w.project_id = p.id) AS workspace_count,
-                (SELECT count(*) FROM tasks t WHERE t.project_id = p.id) AS task_count,
                 (SELECT max(created_at) FROM checkpoints c WHERE c.project_id = p.id) AS latest_checkpoint_at
             FROM projects p
             WHERE NOT EXISTS(SELECT 1 FROM project_merges m WHERE m.source_project_id = p.id)
@@ -306,24 +344,51 @@ pub(crate) fn projects(conn: &Connection, query: &ListQuery) -> Result<Value> {
                     ELSE created_at
                 END AS sort_at
             FROM proj
+        ), selected AS MATERIALIZED (
+            SELECT * FROM ordered
+            WHERE (?2 = 0 OR sort_at < ?3 OR (sort_at = ?3 AND id > ?4))
+            ORDER BY sort_at DESC, id ASC
+            LIMIT ?5
         )
-        SELECT * FROM ordered
-        WHERE (?2 = 0 OR sort_at < ?3 OR (sort_at = ?3 AND id > ?4))
-        ORDER BY sort_at DESC, id ASC
-        LIMIT ?5",
+        SELECT selected.*,
+            (SELECT count(*) FROM workspaces w WHERE w.project_id=selected.id) AS workspace_count,
+            (SELECT count(*) FROM tasks t WHERE t.project_id=selected.id) AS task_count
+        FROM selected ORDER BY sort_at DESC, id ASC",
         params![query.q, has_cursor, after_at, after_id, (limit + 1) as i64],
     )?;
+    let ids: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    let locations = rows(
+        conn,
+        "SELECT project_id,identity_key FROM project_locations WHERE project_id IN (SELECT value FROM json_each(?1)) ORDER BY project_id,CASE WHEN identity_key LIKE 'git:%' THEN 0 ELSE 1 END,identity_key",
+        [serde_json::to_string(&ids)?],
+    )?;
+    let mut by_project: HashMap<String, Vec<Value>> = HashMap::new();
+    for mut location in locations {
+        let id = location["project_id"].as_str().unwrap_or("").to_owned();
+        location.as_object_mut().unwrap().remove("project_id");
+        by_project.entry(id).or_default().push(location);
+    }
     for item in &mut items {
-        add_locations(conn, item)?;
+        let locations = by_project
+            .remove(item["id"].as_str().unwrap_or(""))
+            .unwrap_or_default();
+        set_locations(item, locations);
     }
     page(items, limit, filter)
 }
 fn add_locations(conn: &Connection, item: &mut Value) -> Result<()> {
-    let mut locations = rows(
+    let locations = rows(
         conn,
         "SELECT identity_key FROM project_locations WHERE project_id=?1 ORDER BY CASE WHEN identity_key LIKE 'git:%' THEN 0 ELSE 1 END,identity_key",
         params![item["id"].as_str()],
     )?;
+    set_locations(item, locations);
+    Ok(())
+}
+fn set_locations(item: &mut Value, mut locations: Vec<Value>) {
     for loc in &mut locations {
         let key = loc["identity_key"].as_str().unwrap_or("");
         let (kind, path) = clean_location_key(key);
@@ -339,7 +404,6 @@ fn add_locations(conn: &Connection, item: &mut Value) -> Result<()> {
     item["name"] = json!(project_name_from_path(&path, fallback));
     item["location"] = json!(path);
     item["locations"] = json!(locations);
-    Ok(())
 }
 pub(crate) fn project(conn: &Connection, id: &str) -> Result<Value> {
     let mut item = one(
@@ -502,11 +566,11 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         "tasks" => {
             if searching {
                 "SELECT t.project_id,t.id,0 AS revision,t.goal AS title,t.scope AS preview,t.status,t.workspace_id,'' AS parent_id,\
-                (SELECT max(c.created_at) FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id) AS saved_at,\
+                (SELECT c.created_at FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id ORDER BY c.created_at DESC LIMIT 1) AS saved_at,\
                 t.goal||' '||t.scope AS search_text FROM tasks t"
             } else {
                 "SELECT t.project_id,t.id,0 AS revision,t.goal AS title,substr(t.scope,1,240) AS preview,t.status,t.workspace_id,'' AS parent_id,\
-                (SELECT max(c.created_at) FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id) AS saved_at,\
+                (SELECT c.created_at FROM checkpoints c WHERE c.project_id=t.project_id AND c.task_id=t.id ORDER BY c.created_at DESC LIMIT 1) AS saved_at,\
                 '' AS search_text FROM tasks t"
             }
         }
@@ -588,21 +652,52 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         ),
         None => (0_i64, "", "", "", 0_i64),
     };
-    let search_clause = if searching {
-        "AND instr(lower(search_text), lower(?2)) > 0"
+    let mut clauses = vec![if searching {
+        "instr(lower(search_text), lower(?2)) > 0"
     } else {
-        "AND ?2 = ''"
+        "?2=''"
+    }];
+    if !query.project_id.is_empty() {
+        clauses.push("project_id=?1");
+    } else {
+        clauses.push("?1=''");
+    }
+    if !query.status.is_empty() {
+        clauses.push("status=?3");
+    } else {
+        clauses.push("?3=''");
+    }
+    if !query.workspace_id.is_empty() {
+        clauses.push("workspace_id=?4");
+    } else {
+        clauses.push("?4=''");
+    }
+    if !query.parent_id.is_empty() {
+        clauses.push("parent_id=?5");
+    } else {
+        clauses.push("?5=''");
+    }
+    let conditions = clauses.join(" AND ");
+    let sort_at = if query.kind == "evidence" {
+        "coalesce(utc_sort_key(saved_at),'')"
+    } else {
+        "coalesce(saved_at,'')"
+    };
+    // Locate the literal match in SQLite; transfer only its bounded nearby window to Rust.
+    let projection = if searching {
+        "project_id,id,revision,order_id,sort_at,bounded_text(title,1,240) AS title,bounded_text(preview,1,240) AS preview,bounded_text(search_text,max(1,instr(lower(search_text),lower(?2))-80),max(200,length(CAST(?2 AS BLOB))+160)) AS match_source,status,workspace_id,parent_id,saved_at"
+    } else {
+        "project_id,id,revision,order_id,sort_at,bounded_text(title,1,240) AS title,preview,'' AS match_source,status,workspace_id,parent_id,saved_at"
     };
 
     let mut items = if recent_mode {
         let sql = format!(
             "WITH source AS ({base}), records AS (\
-                SELECT *, id AS order_id, coalesce(saved_at, '') AS sort_at FROM source\
+                SELECT *, id AS order_id, {sort_at} AS sort_at FROM source\
             ) \
-            SELECT project_id,id,revision,order_id,sort_at,title,preview,search_text AS match_source,status,workspace_id,parent_id,saved_at \
+            SELECT {projection} \
             FROM records \
-            WHERE (?1='' OR project_id=?1) {search_clause} \
-              AND (?3='' OR status=?3) AND (?4='' OR workspace_id=?4) AND (?5='' OR parent_id=?5) \
+            WHERE {conditions} \
               AND (?6=0 OR sort_at<?7 OR (sort_at=?7 AND project_id>?8) OR (sort_at=?7 AND project_id=?8 AND order_id>?9) OR (sort_at=?7 AND project_id=?8 AND order_id=?9 AND revision<?10)) \
             ORDER BY sort_at DESC, project_id ASC, order_id ASC, revision DESC \
             LIMIT ?11"
@@ -629,10 +724,9 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
             "WITH source AS ({base}), records AS (\
                 SELECT *, CASE WHEN ?5<>'' THEN parent_id ELSE id END AS order_id, '' AS sort_at FROM source\
             ) \
-            SELECT project_id,id,revision,order_id,sort_at,title,preview,search_text AS match_source,status,workspace_id,parent_id,saved_at \
+            SELECT {projection} \
             FROM records \
-            WHERE (?1='' OR project_id=?1) {search_clause} \
-              AND (?3='' OR status=?3) AND (?4='' OR workspace_id=?4) AND (?5='' OR parent_id=?5) \
+            WHERE {conditions} \
               AND (?6=0 OR project_id>?7 OR (project_id=?7 AND order_id>?8) OR (project_id=?7 AND order_id=?8 AND revision<?9)) \
             ORDER BY project_id ASC, order_id ASC, revision DESC \
             LIMIT ?10"

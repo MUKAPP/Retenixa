@@ -7,6 +7,8 @@ pub(crate) struct ProcessIdentity {
     scope: String,
 }
 
+// Unsupported targets deliberately cannot prove process identity or exit.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 enum Probe {
     Present(u64),
     Gone,

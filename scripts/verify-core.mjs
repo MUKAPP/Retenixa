@@ -60,9 +60,15 @@ export async function verifyCore(projectRoot, binaryPath) {
     assert.equal(liveClaim.structuredContent.error.code,'CLAIM_DENIED');
     assert.equal((await oldProcess.close()).code,0);
     const afterExit=await newProcess.call('task_claim',ownershipArgs(newContext,exitCandidate));
-    assert.equal(afterExit.isError,false,JSON.stringify(afterExit));
-    assert.equal(afterExit.structuredContent.result.task.owner_workflow_id,newContext.workflow_id);
-    assert.equal(afterExit.structuredContent.result.task.ownership_epoch,2);
+    const supportsExitTakeover=process.platform==='win32'||process.platform==='linux';
+    if(supportsExitTakeover){
+      assert.equal(afterExit.isError,false,JSON.stringify(afterExit));
+      assert.equal(afterExit.structuredContent.result.task.owner_workflow_id,newContext.workflow_id);
+      assert.equal(afterExit.structuredContent.result.task.ownership_epoch,2);
+    }else{
+      assert.equal(afterExit.isError,true,JSON.stringify(afterExit));
+      assert.equal(afterExit.structuredContent.error.code,'CLAIM_DENIED');
+    }
     const bindingFile=path.join(root,'host-state','binding.json');
     await runFile(binary,['host-init','--data-dir',dataDir,'--binding-file',bindingFile,'--host','dsh','--host-session',randomUUID()]);
     const bound=new McpProcess(binary,dataDir,bindingFile);processes.push(bound);await bound.start();
@@ -84,7 +90,7 @@ export async function verifyCore(projectRoot, binaryPath) {
     assert.equal((await restarted.call('task_release',ownershipArgs(restartedContext,protectedTask))).isError,false);
     const backup=path.join(root,'backup.sqlite3');const backed=JSON.parse((await runFile(binary,['backup','--output',backup,'--data-dir',dataDir],{windowsHide:true,timeout:20000})).stdout);assert.equal(backed.consistent,true);
     let blocked=false;try {await runFile(binary,['restore','--input',backup,'--data-dir',dataDir],{windowsHide:true,timeout:20000});}catch(error){blocked=error.stderr.includes('StorageBusy');}assert.equal(blocked,true);
-    report={status:'passed',processes:processes.map(p=>p.pid),successfulClaims:1,rejectedClaims:1,oldOwnerRejected:true,releaseAndReclaim:true,ordinaryTakeoverAfterExit:true,persistentWorkflowProtected:true,backupWhileServing:true,restoreBlockedWhileServing:true,checkpointId:saved.structuredContent.result.checkpoint_id,root};
+    report={status:'passed',processes:processes.map(p=>p.pid),successfulClaims:1,rejectedClaims:1,oldOwnerRejected:true,releaseAndReclaim:true,ordinaryTakeoverAfterExit:supportsExitTakeover,unknownProcessExitDenied:!supportsExitTakeover,persistentWorkflowProtected:true,backupWhileServing:true,restoreBlockedWhileServing:true,checkpointId:saved.structuredContent.result.checkpoint_id,root};
     for(const p of processes){assert.deepEqual(p.invalid,[]);assert.equal(p.stderr.includes('panicked'),false);}
   }finally {const exits=await Promise.allSettled(processes.map(p=>p.close()));for(const [index,exit]of exits.entries()){assert.equal(exit.status,'fulfilled',String(exit.reason));assert.equal(exit.value.code,0);assert.deepEqual(processes[index].invalid,[]);assert.equal(processes[index].buffer.trim(),'');}}
   const restored=JSON.parse((await runFile(binary,['restore','--input',path.join(root,'backup.sqlite3'),'--data-dir',dataDir],{windowsHide:true,timeout:20000})).stdout);assert.equal(restored.integrity,'ok');report.restoreAfterAllClientsExit=true;await fs.writeFile(path.join(root,'report.json'),JSON.stringify(report,null,2));return report;

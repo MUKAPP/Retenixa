@@ -96,7 +96,7 @@ node scripts/verify-core.mjs . D:/Build/retenixa.exe
 ```
 
 - Rust 集成测试需要支持 `git worktree add --orphan` 的 Git。
-- 跨进程验收（`scripts/verify-core.mjs`）需要 Node.js，并在 `target` 下的独立合成目录中验证真实 stdio 进程的任务认领、转交与备份恢复。
+- 跨进程验收（`scripts/verify-core.mjs`）需要 Node.js，并在 `target` 下的独立合成目录中验证真实 stdio 进程的任务认领、转交与备份恢复。原进程退出后的自动接管仅在 Windows/Linux 验证成功；macOS 等未实现可信进程身份的系统验证 `CLAIM_DENIED`，继续保留原有安全兜底，其余验收照常运行。
 - `verifyDsh`、`verifyHandoff` 接受可选 `binaryPath`，省略时使用当前平台的 `target/debug/retenixa[.exe]`；脚本在启动失败、RPC 错误或退出异常时失败，并对本次启动的进程执行有界清理。
 - PR 与 `main` 推送触发 [CI](../.github/workflows/ci.yml)，在 Windows、Linux、macOS 运行格式、Clippy、既有测试、脚本语法和跨进程验收；跨平台是否通过以 Actions 实际结果为准。
 - DSH 隔离验收与交接验收见 [DSH 适配插件文档](../adapters/dsh/README.md)。

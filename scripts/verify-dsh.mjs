@@ -6,14 +6,14 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const runFile=promisify(execFile);
-export async function verifyDsh({dshRoot,projectRoot,handoff=false,afterSave}) {
+export async function verifyDsh({dshRoot,projectRoot,binaryPath,handoff=false,afterSave}) {
   const adapterUrl=new URL('../adapters/dsh/index.js',import.meta.url);const {install,inject}=await import(adapterUrl.href+'?v='+(await fs.stat(adapterUrl)).mtimeMs);
   const requireHost=createRequire(path.join(dshRoot,'node_modules/@deepseek-ai/dsh-agent/package.json'));
   const root=path.join(projectRoot,'target','dsh-verification',randomUUID());
   const workspace=path.join(root,'workspace');await fs.mkdir(workspace,{recursive:true});
   const progress=async stage=>{await fs.writeFile(path.join(root,'progress.json'),JSON.stringify({stage,at:new Date().toISOString(),root}));console.log('DSH verification:',stage);};
   await progress('workspace');await runFile('git',['-C',workspace,'init','-b','synthetic']);
-  const binary=path.join(projectRoot,'target/debug/retenixa.exe');await fs.stat(binary);
+  const binary=path.resolve(binaryPath??path.join(projectRoot,'target/debug',process.platform==='win32'?'retenixa.exe':'retenixa'));await fs.stat(binary);
   const sessionId='retenixa-'+randomUUID();
   const dataDir=path.join(root,'data');
   const config={command:binary,dataDir,workspacePath:workspace};

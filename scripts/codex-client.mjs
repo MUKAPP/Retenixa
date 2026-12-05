@@ -1,3 +1,4 @@
+import {trackProcess} from './process-lifecycle.mjs';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
@@ -13,12 +14,12 @@ export class CodexClient {
     else if(message.id!==undefined){this.child.stdin.write(JSON.stringify({id:message.id,error:{code:-32601,message:'Verification never approves interactive requests'}})+'\n');}
     else this.notifications.push(message);
   }});
-  this.child.on('error',e=>{for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(e);}this.pending.clear();});this.child.on('exit',(code,signal)=>{this.exited={code,signal};for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(Error('Codex exit '+code+' '+this.stderr.slice(-2000)));}this.pending.clear();});
+  this.lifecycle=trackProcess(this.child,e=>{for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(e);}this.pending.clear();});this.child.on('exit',(code,signal)=>{this.exited={code,signal};for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(Error('Codex exit '+code+' '+this.stderr.slice(-2000)));}this.pending.clear();});
  }
- request(method,params){const id=++this.counter;this.calls.push(method);return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(Error('Codex request deadline: '+method));},45000);this.pending.set(id,{resolve,reject,timer});this.child.stdin.write(JSON.stringify({id,method,params})+'\n');});}
+ request(method,params){if(this.lifecycle.failure)return Promise.reject(this.lifecycle.failure);const id=++this.counter;this.calls.push(method);return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(Error('Codex request deadline: '+method));},45000);this.pending.set(id,{resolve,reject,timer});this.child.stdin.write(JSON.stringify({id,method,params})+'\n');});}
  async start(workspace){this.initialized=await this.request('initialize',{clientInfo:{name:'retenixa-handoff-verification',version:'0.1.0'},capabilities:{experimentalApi:true}});this.child.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');this.thread=await this.request('thread/start',{cwd:workspace,ephemeral:true,approvalPolicy:'never',sandbox:'danger-full-access',skipGitRepoCheck:true});this.threadId=this.thread.thread.id;return this;}
  async status(){return this.request('mcpServerStatus/list',{limit:100});}
  async call(tool,args){return this.request('mcpServer/tool/call',{threadId:this.threadId,server:'retenixa',tool,arguments:args});}
- async close(){if(this.exited)return this.exited;const done=new Promise(resolve=>this.child.once('exit',(code,signal)=>resolve({code,signal})));this.child.stdin.end();const timer=setTimeout(()=>this.child.kill(),5000);try{return await done;}finally{clearTimeout(timer);}}
+ async close(){return this.lifecycle.close(5000);}
 }
-export async function probeCodex(config){await fs.mkdir(config.home,{recursive:true});const c=new CodexClient(config);try{await c.start(config.workspace);const status=await c.status();const opened=await c.call('context_open',{workspace_path:config.workspace,client_label:'codex',mode:'fresh',request_id:crypto.randomUUID()});return {initialized:c.initialized,threadId:c.threadId,status,opened,methods:c.calls,stderr:c.stderr};}finally{await c.close();}}
+export async function probeCodex(config){await fs.mkdir(config.home,{recursive:true});const c=new CodexClient(config);try{await c.start(config.workspace);const status=await c.status();const opened=await c.call('context_open',{workspace_path:config.workspace,client_label:'codex',mode:'fresh',request_id:crypto.randomUUID()});return {initialized:c.initialized,threadId:c.threadId,status,opened,methods:c.calls,stderr:c.stderr};}finally{const exit=await c.close();if(exit.code!==0)throw Error('Codex abnormal exit: '+exit.code+' '+exit.signal);}}

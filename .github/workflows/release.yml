@@ -16,10 +16,10 @@ jobs:
     outputs:
       artifact-id: ${{ steps.artifacts.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           package-manager-cache: false
@@ -33,6 +33,15 @@ jobs:
             exit 1
           fi
 
+      - name: Check formatting and warnings
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          for file in adapters/dsh/*.js web/*.js scripts/*.mjs; do node --check "$file" || exit; done
       - name: Test Rust core
         run: cargo test --release --locked --target x86_64-pc-windows-msvc
       - name: Build Rust core
@@ -48,11 +57,25 @@ jobs:
           $coreVersion = $Matches[1]
           New-Item -ItemType Directory -Path artifacts -Force | Out-Null
           Compress-Archive -Path $binary, LICENSE -DestinationPath "artifacts/retenixa-core-$coreVersion-windows-x64.zip"
+      - name: Verify packaged core
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem artifacts/retenixa-core-*-windows-x64.zip
+          Expand-Archive -Path $archive.FullName -DestinationPath target/packaged-core
+          $binary = (Resolve-Path target/packaged-core/retenixa.exe).Path
+          node scripts/probe-stdio.mjs . $binary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-core.mjs . $binary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Pack DSH adapter
         run: npm pack ./adapters/dsh --ignore-scripts --pack-destination artifacts
+      - name: Write asset checksums
+        shell: bash
+        run: |
+          (cd artifacts && sha256sum *.zip *.tgz > SHA256SUMS)
       - name: Share release assets
         id: artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-assets-${{ github.run_attempt }}
           path: artifacts/
@@ -66,16 +89,18 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           merge-multiple: true
           path: artifacts
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org/'
           package-manager-cache: false
+      - name: Verify downloaded assets
+        run: cd artifacts && sha256sum -c SHA256SUMS
       - name: Publish adapter to npm
         run: npm publish "./artifacts/retenixa-dsh-adapter-${GITHUB_REF_NAME#v}.tgz" --access public --ignore-scripts
 
@@ -85,14 +110,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           merge-multiple: true
           path: artifacts
+      - name: Verify downloaded assets
+        run: cd artifacts && sha256sum -c SHA256SUMS
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" artifacts/*.zip "artifacts/retenixa-dsh-adapter-${GITHUB_REF_NAME#v}.tgz" \
+          gh release create "$GITHUB_REF_NAME" artifacts/*.zip "artifacts/retenixa-dsh-adapter-${GITHUB_REF_NAME#v}.tgz" artifacts/SHA256SUMS \
             --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"

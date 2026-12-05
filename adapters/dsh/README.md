@@ -4,7 +4,7 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 
 | 项目 | 说明 |
 | --- | --- |
-| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.10` |
+| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.11` |
 | DSH 兼容范围 | `>=0.2.2-rc.1 <0.3.0-0`（不含 `0.3.0` 预发布版） |
 | 已验收 DSH 版本 | `0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3` |
 | 所需 Retenixa 核心版本 | `0.1.2`（提供只读 `locate` 命令与受控 Git 探测；同时包含 Web 查看器） |
@@ -31,7 +31,7 @@ npm --prefix ./adapters/dsh install --legacy-peer-deps --ignore-scripts --no-pac
 
 ```bash
 # 安装从 GitHub Releases 下载的 .tgz（Web 版将 desktop 替换为 web 或对应 profile 名）
-dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.10.tgz
+dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.11.tgz
 
 # 或直接安装本地源码目录（支持绝对路径或 file: 前缀）
 dsh plugin --profile desktop add ./adapters/dsh
@@ -89,7 +89,7 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 ### 5. 在 DSH 左侧栏打开只读记忆查看器
 
-启用插件、配置**包含 `web` 子命令的 Retenixa 核心可执行文件**（可通过 `retenixa.exe --help` 确认列出 `web`；`v0.1.10` 及更早发布包中的 `0.1.1` 二进制仅含 MCP 服务，需升级至后续发布版或从当前源码重新构建）并保存 `dataDir` 后，DSH 左侧栏会出现「**Retenixa**」入口（支持「更多」菜单固定/取消固定）：
+启用插件、配置 **Retenixa 核心 `0.1.2` 或更新版本**（需提供 `locate`、`web` 与 `--require-web-token`，旧核心会在启动阶段明确报错）并保存 `dataDir` 后，DSH 左侧栏会出现「**Retenixa**」入口（支持「更多」菜单固定/取消固定）：
 
 - 点击入口后在 DSH 中间主区直接打开 Retenixa 只读 WebUI，不中断当前会话，并自动同步 DSH 明暗主题、配置变更与切页前的浏览位置。
 - 后端通过 `ctx.webServer` 挂载同源鉴权代理路径 `/retenixa-ui/`（仅允许已认证的 `owner` 访问且仅开放 `GET`/`HEAD`），按需懒启动 `retenixa web --require-web-token --port 0 --data-dir <dataDir>`，通过子进程环境传入随机访问能力并在代理上游请求头中注入，浏览器不会取得上游能力；配置变更、插件停用或空闲 10 分钟后自动退出子进程。维护共享锁仅在读取请求执行期间持有。

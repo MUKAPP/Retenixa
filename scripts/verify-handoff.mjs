@@ -6,12 +6,12 @@ import {promisify} from 'node:util';
 import path from 'node:path';
 import {verifyDsh} from './verify-dsh.mjs';
 const runFile=promisify(execFile);
-export async function verifyHandoff({dshRoot,projectRoot,codex}){
+export async function verifyHandoff({dshRoot,projectRoot,codex,binaryPath}){
  const driver=new URL('./codex-client.mjs',import.meta.url);const {CodexClient}=await import(driver.href+'?v='+(await fs.stat(driver)).mtimeMs);
  const version=(await runFile(codex,['--version'],{windowsHide:true})).stdout.trim();
- return verifyDsh({dshRoot,projectRoot,handoff:true,afterSave:async source=>{
+ return verifyDsh({dshRoot,projectRoot,binaryPath,handoff:true,afterSave:async source=>{
   const home=path.join(source.root,'codex-home');await fs.mkdir(home,{recursive:true});const client=new CodexClient({codex,home,workspace:source.workspace,retenixa:source.binary,dataDir:source.dataDir});
-  try{
+  let report; try{
    await client.start(source.workspace);const inventory=await client.status();const server=inventory.data.find(s=>s.name==='retenixa');assert.ok(server.tools.memory_search);assert.ok(server.tools.context_resume);
    const opened=await client.call('context_open',{workspace_path:source.workspace,client_label:'codex-handoff',mode:'fresh',request_id:randomUUID()});assert.equal(opened.isError,false,JSON.stringify(opened));const context=opened.structuredContent;assert.equal(context.project_id,source.context.project_id);assert.notEqual(context.workflow_id,source.context.workflow_id);
    const read=await client.call('context_resume',{context_id:context.context_id,task_id:source.task.task_id,checkpoint_id:source.saved.checkpoint_id,cursor:null,byte_budget:1048576});assert.equal(read.isError,false,JSON.stringify(read));const recovery=read.structuredContent;
@@ -25,7 +25,8 @@ export async function verifyHandoff({dshRoot,projectRoot,codex}){
    const old=await source.invokeDsh('checkpoint_save',{task_id:source.task.task_id,expected_revision:transfer.result.revision,ownership_epoch:transfer.result.ownership_epoch,snapshot:source.restored.saved_context.snapshot,knowledge_refs:source.restored.saved_context.knowledge_refs,evidence_refs:[],target_status:'in_progress',related_paths:[]});assert.equal(old.error,true);
    const save=newSave();save.expected_revision=transfer.result.revision;save.ownership_epoch=transfer.result.ownership_epoch;const committed=await client.call('checkpoint_save',save);assert.equal(committed.isError,false,JSON.stringify(committed));assert.equal(committed.structuredContent.result.task.owner_workflow_id,context.workflow_id);
    const final=await client.call('context_resume',{context_id:context.context_id,task_id:source.task.task_id,checkpoint_id:null,cursor:null,byte_budget:1048576});assert.equal(final.isError,false);assert.equal(final.structuredContent.saved_context.snapshot.unresolved_operations[0].operation_id,'external-unknown');assert.equal(final.structuredContent.saved_context.fixed_knowledge[0].revision,2);
-   assert.ok(!client.calls.includes('turn/start'));assert.equal(client.protocolError,undefined);const report={status:'passed',secondClient:version,threadId:client.threadId,projectId:context.project_id,sourceWorkflow:source.context.workflow_id,targetWorkflow:context.workflow_id,oldPinnedRevision:2,currentKnowledgeRevision:3,failedAttemptFound:true,deniedBeforeTransfer:true,oldOwnerRejectedAfterTransfer:true,approvedTransfer:true,unknownOperationPreserved:true,modelTurns:0,userProfileModified:false,nonProtocolStdout:client.diagnostics,methods:client.calls};await fs.writeFile(path.join(source.root,'handoff-report.json'),JSON.stringify(report,null,2));return report;
-  }finally{await client.close();}
+   assert.ok(!client.calls.includes('turn/start'));assert.equal(client.protocolError,undefined);report={status:'passed',secondClient:version,threadId:client.threadId,projectId:context.project_id,sourceWorkflow:source.context.workflow_id,targetWorkflow:context.workflow_id,oldPinnedRevision:2,currentKnowledgeRevision:3,failedAttemptFound:true,deniedBeforeTransfer:true,oldOwnerRejectedAfterTransfer:true,approvedTransfer:true,unknownOperationPreserved:true,modelTurns:0,userProfileModified:false,nonProtocolStdout:client.diagnostics,methods:client.calls};
+  }finally{const exit=await client.close();assert.equal(exit.code,0,'Codex 进程非正常退出');}
+   await fs.writeFile(path.join(source.root,'handoff-report.json'),JSON.stringify(report,null,2));return report;
  }});
 }

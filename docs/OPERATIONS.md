@@ -90,10 +90,15 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
 node scripts/verify-core.mjs .
+# 验证指定产物，而非默认 debug 二进制
+node scripts/probe-stdio.mjs . D:/Build/retenixa.exe
+node scripts/verify-core.mjs . D:/Build/retenixa.exe
 ```
 
 - Rust 集成测试需要支持 `git worktree add --orphan` 的 Git。
 - 跨进程验收（`scripts/verify-core.mjs`）需要 Node.js，并在 `target` 下的独立合成目录中验证真实 stdio 进程的任务认领、转交与备份恢复。
+- `verifyDsh`、`verifyHandoff` 接受可选 `binaryPath`，省略时使用当前平台的 `target/debug/retenixa[.exe]`；脚本在启动失败、RPC 错误或退出异常时失败，并对本次启动的进程执行有界清理。
+- PR 与 `main` 推送触发 [CI](../.github/workflows/ci.yml)，在 Windows、Linux、macOS 运行格式、Clippy、既有测试、脚本语法和跨进程验收；跨平台是否通过以 Actions 实际结果为准。
 - DSH 隔离验收与交接验收见 [DSH 适配插件文档](../adapters/dsh/README.md)。
 
 ## 发布流程
@@ -102,7 +107,8 @@ node scripts/verify-core.mjs .
 
 1. 更新 [adapters/dsh/package.json](../adapters/dsh/package.json) 中的插件版本；仅在需要发布新核心时同步更新 [Cargo.toml](../Cargo.toml) 和 [Cargo.lock](../Cargo.lock)（若需通过此流程分发新核心，也须更新插件版本并打新标签）。
 2. 将变更合入 `main`，为该提交创建并推送与插件版本完全一致的 `vX.Y.Z` 标签（只改版本或推送 `main` 不会触发发版）。
-3. CI 测试并构建 Windows x64 核心（生成带核心版本号的 ZIP），再打包 DSH 插件 `.tgz`。GitHub Release 上传两个文件，npm 仅发布同一份 `.tgz`；两端独立发布，可在 Actions 中分别查看结果。
+3. 发布任务检查格式、警告与脚本语法，测试并构建 Windows x64 核心，打 ZIP 后重新解包，用其中的二进制执行现有 stdio 探针和跨进程验收，再打包 DSH 插件 `.tgz`。全部 Actions 固定到提交 SHA；产物生成 `SHA256SUMS`，发布任务下载后先校验。GitHub Release 上传 ZIP、TGZ 和校验和，npm 仅发布同一份 TGZ。
+4. npm 与 GitHub 发布任务相互独立。单个任务失败时使用 Actions 的 **Re-run failed jobs**，复用原 build 的 artifact-id；不要重跑已成功的发布任务或强行重发同一 npm 版本。若产物超过 7 天保留期，先核对两端已发布状态，再按新版本重新构建发布。
 
 ### npm Trusted Publishing 首次接入
 

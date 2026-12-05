@@ -74,7 +74,7 @@ retenixa.exe project-merge --data-dir D:/Data/Retenixa --request-file D:/Request
 
 ## Schema 7 升级与 DSH 外部状态
 
-- **升级到 Schema 7**：升级前请停止指向同一数据目录的旧版核心进程。新版核心通过 `serve` 打开数据库时会从原始快照重建检索索引并生成尝试指纹（`web` 查看器仅读取已有的 Schema 7 数据库，不执行升级），保留权威记录与请求回执。Schema 7 仅增加连接、项目位置、合并来源和检查点时间查询索引；从 Schema 6 升级不会改写证据原始时间或固定引用。查看器按统一 UTC 纳秒键排序历史证据，不同 RFC3339 小数精度不会改变真实时间顺序。升级后旧检索游标与查看器游标需从首屏重查，DSH 可继续使用初始化 Git 前该会话已有的绑定与待确认请求。
+- **升级到 Schema 7**：升级前请停止指向同一数据目录的旧版核心进程。新版核心通过 `serve` 打开数据库时会从原始快照重建检索索引并生成尝试指纹（`web` 查看器仅读取已有的 Schema 7 数据库，不执行升级），保留权威记录与请求回执。Schema 7 仅增加连接、项目位置、合并来源和检查点时间查询索引；从 Schema 6 升级不会改写证据原始时间或固定引用。查看器按保留原始小数精度的统一 UTC 排序键排序历史证据，不同 RFC3339 小数精度不会改变真实时间顺序。升级后旧检索游标与查看器游标需从首屏重查，DSH 可继续使用初始化 Git 前该会话已有的绑定与待确认请求。
 - **DSH 状态备份边界**：SQLite 数据库备份**不包含**以下两部分，备份或迁移 DSH 环境时须一并考虑：
   1. 数据目录下的绑定能力文件：`host-bindings/dsh/`（完整复制整个数据目录才会包含）。
   2. 宿主持久存储中的两个域：`retenixa`（绑定和请求身份索引）与 `retenixa_requests`（逐请求记录，含待确认请求的完整载荷）。
@@ -107,7 +107,7 @@ node scripts/verify-core.mjs . D:/Build/retenixa.exe
 
 1. 更新 [adapters/dsh/package.json](../adapters/dsh/package.json) 中的插件版本；仅在需要发布新核心时同步更新 [Cargo.toml](../Cargo.toml) 和 [Cargo.lock](../Cargo.lock)（若需通过此流程分发新核心，也须更新插件版本并打新标签）。
 2. 将变更合入 `main`，为该提交创建并推送与插件版本完全一致的 `vX.Y.Z` 标签（只改版本或推送 `main` 不会触发发版）。
-3. 发布任务检查格式、警告与脚本语法，测试并构建 Windows x64 核心，打 ZIP 后重新解包，用其中的二进制执行现有 stdio 探针和跨进程验收，再打包 DSH 插件 `.tgz`。全部 Actions 固定到提交 SHA；产物生成 `SHA256SUMS`，发布任务下载后先校验。GitHub Release 上传 ZIP、TGZ 和校验和，npm 仅发布同一份 TGZ。
+3. 发布任务检查格式、警告与脚本语法，测试并构建 Windows x64 核心，打 ZIP 后重新解包，用其中的二进制执行现有 stdio 探针、跨进程验收，以及查看器页面／主题资源与能力鉴权 smoke，再打包 DSH 插件 `.tgz`。全部 Actions 固定到提交 SHA；产物生成 `SHA256SUMS`，发布任务下载后先校验。GitHub Release 上传 ZIP、TGZ 和校验和，npm 仅发布同一份 TGZ。
 4. npm 与 GitHub 发布任务相互独立。单个任务失败时使用 Actions 的 **Re-run failed jobs**，复用原 build 的 artifact-id；不要重跑已成功的发布任务或强行重发同一 npm 版本。若产物超过 7 天保留期，先核对两端已发布状态，再按新版本重新构建发布。
 
 ### npm Trusted Publishing 首次接入

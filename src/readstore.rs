@@ -3,7 +3,10 @@ use crate::{
     error::Result,
     storage, util,
 };
-use rusqlite::{Connection, OpenFlags, Params, functions::FunctionFlags, params, types::ValueRef};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Params, functions::FunctionFlags, params,
+    types::ValueRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -57,8 +60,18 @@ impl ReadStore {
                 raw.map(|raw| {
                     chrono::DateTime::parse_from_rfc3339(&raw)
                         .map(|time| {
-                            time.with_timezone(&chrono::Utc)
-                                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+                            let seconds = time
+                                .with_timezone(&chrono::Utc)
+                                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                            // Chrono truncates beyond nanoseconds. Preserve the original exact
+                            // decimal and use a terminator below '0', so .1 sorts before .11.
+                            let fraction = raw
+                                .get(19..)
+                                .and_then(|s| s.strip_prefix('.'))
+                                .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+                                .unwrap_or("")
+                                .trim_end_matches('0');
+                            format!("{}.{fraction}/", seconds.trim_end_matches('Z'))
                         })
                         .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
                 })
@@ -175,7 +188,7 @@ impl ListQuery {
         let mut filter = self.clone();
         filter.sort = sort.into();
         filter.cursor = None;
-        let filter = util::hash(format!("readstore-v2:{}", serde_json::to_string(&filter)?));
+        let filter = util::hash(format!("readstore-v4:{}", serde_json::to_string(&filter)?));
         let after = match &self.cursor {
             Some(raw) => {
                 let cursor: Cursor = serde_json::from_value(util::decode_cursor(raw)?)?;
@@ -194,14 +207,18 @@ impl ListQuery {
         Ok((limit, filter, after))
     }
 }
-fn page(mut items: Vec<Value>, limit: usize, filter: String) -> Result<Value> {
+fn page(mut items: Vec<Value>, limit: usize, filter: String, cursor_time: bool) -> Result<Value> {
     let has_more = items.len() > limit;
     items.truncate(limit);
     let next = if has_more {
         let last = items.last().expect("非空分页");
         Some(util::cursor(&serde_json::to_value(Cursor {
             filter,
-            saved_at: last["sort_at"].as_str().unwrap_or("").into(),
+            saved_at: if cursor_time {
+                last["sort_at"].as_str().unwrap_or("").into()
+            } else {
+                String::new()
+            },
             project: last["project_id"].as_str().unwrap_or("").into(),
             id: last
                 .get("order_id")
@@ -377,7 +394,7 @@ pub(crate) fn projects(conn: &Connection, query: &ListQuery) -> Result<Value> {
             .unwrap_or_default();
         set_locations(item, locations);
     }
-    page(items, limit, filter)
+    page(items, limit, filter, true)
 }
 fn add_locations(conn: &Connection, item: &mut Value) -> Result<()> {
     let locations = rows(
@@ -501,12 +518,10 @@ fn snippet_around(
     total_chars: usize,
 ) -> Option<String> {
     let clean = collapse_ws(text);
-    let clean_needle = collapse_ws(needle);
-    let (target, start_byte, end_byte) = if let Some((s, e)) = find_ascii_ci(&clean, &clean_needle)
-    {
-        (clean.as_str(), s, e)
-    } else if let Some((s, e)) = find_ascii_ci(text, needle) {
+    let (target, start_byte, end_byte) = if let Some((s, e)) = find_ascii_ci(text, needle) {
         (text, s, e)
+    } else if let Some((s, e)) = find_ascii_ci(&clean, needle) {
+        (clean.as_str(), s, e)
     } else {
         return None;
     };
@@ -535,15 +550,16 @@ fn snippet_around(
     Some(out)
 }
 fn apply_search_snippets(items: &mut [Value], query: &str) {
+    let snippet_chars = 200.max(query.chars().count() + 96);
     for item in items {
         let title = item["title"].as_str().unwrap_or("");
         let preview = item["preview"].as_str().unwrap_or("");
         let match_source = item["match_source"].as_str().unwrap_or("");
-        let next_preview = if let Some(s) = snippet_around(preview, query, 48, 200) {
+        let next_preview = if let Some(s) = snippet_around(preview, query, 48, snippet_chars) {
             s
         } else if find_ascii_ci(title, query).is_some() {
             truncate_chars(&collapse_ws(preview), 200)
-        } else if let Some(s) = snippet_around(match_source, query, 48, 200) {
+        } else if let Some(s) = snippet_around(match_source, query, 48, snippet_chars) {
             s
         } else {
             truncate_chars(&collapse_ws(preview), 200)
@@ -652,6 +668,18 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         ),
         None => (0_i64, "", "", "", 0_i64),
     };
+    // Evidence revisions retain their original time. Anchor by immutable identity instead
+    // of placing an arbitrarily precise timestamp into a bounded URL cursor.
+    let exact_after = if recent_mode && query.kind == "evidence" {
+        after.as_ref().map(|cursor| {
+            conn.query_row("SELECT coalesce(utc_sort_key(json_extract(source_json,'$.observed_at')),'') FROM evidence WHERE project_id=?1 AND id=?2 AND revision=?3",
+                params![cursor.project,cursor.id,cursor.revision], |row| row.get::<_,String>(0))
+                .optional()?.ok_or_else(|| DomainError::invalid("证据分页锚点已不可用"))
+        }).transpose()?
+    } else {
+        None
+    };
+    let after_at = exact_after.as_deref().unwrap_or(after_at);
     let mut clauses = vec![if searching {
         "instr(lower(search_text), lower(?2)) > 0"
     } else {
@@ -753,7 +781,7 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         let count = items.len().min(limit);
         apply_search_snippets(&mut items[..count], &query.q);
     }
-    page(items, limit, filter)
+    page(items, limit, filter, query.kind != "evidence")
 }
 
 pub(crate) fn detail(

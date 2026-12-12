@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
   id: '@retenixa/dsh-adapter',
   factory(require) {
     const React = require('react');
-    const {Input, Button} = require('@deepseek-ai/dsh-client-ui-primitives');
+    const {Input, Button} = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const h = React.createElement;
     const PANEL_ID = 'retenixa';
     const VIEWER_BASE = './retenixa-ui/';
@@ -53,9 +53,6 @@ window.__ModuleLoader__.load({
         // Ignore storage restrictions.
       }
     }
-    function isHostDarkTheme() {
-      return typeof document !== 'undefined' && document.body.hasAttribute('data-ds-dark-theme');
-    }
     function syncIframeTheme(iframe, isDark) {
       try {
         const root = iframe?.contentDocument?.documentElement;
@@ -96,7 +93,10 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function RetenixaViewerPage({form, openSettings, hasSettingsNav, subscribeTheme}) {
+    function RetenixaViewerPage({form, openSettings, hasSettingsNav, useTheme}) {
+      const isDark = useTheme(theme => theme.active.colorScheme === 'dark');
+      const isDarkRef = React.useRef(isDark);
+      React.useEffect(() => { isDarkRef.current = isDark; }, [isDark]);
       const subscribeForm = React.useCallback(listener => (form ? form.subscribe(listener) : () => {}), [form]);
       const readForm = React.useCallback(() => (form ? form.getSnapshot() : null), [form]);
       const formState = React.useSyncExternalStore(subscribeForm, readForm, readForm);
@@ -160,7 +160,7 @@ window.__ModuleLoader__.load({
             if (body?.ok === true && body.state === 'ready') {
               const currentDataDir = typeof body.dataDir === 'string' ? body.dataDir : '';
               activeDataDirRef.current = currentDataDir;
-              setIframeSrc(`${VIEWER_BASE}?embedded=1&theme=${isHostDarkTheme() ? 'dark' : 'light'}${loadSavedHash(currentDataDir)}`);
+              setIframeSrc(`${VIEWER_BASE}?embedded=1&theme=${isDarkRef.current ? 'dark' : 'light'}${loadSavedHash(currentDataDir)}`);
               setFrameRev(n => n + 1);
               setView({status: 'ready', message: ''});
               return;
@@ -182,10 +182,8 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (view.status !== 'ready') return undefined;
-        const applyTheme = () => syncIframeTheme(iframeRef.current, isHostDarkTheme());
-        applyTheme();
-        return subscribeTheme(applyTheme);
-      }, [view.status, subscribeTheme]);
+        syncIframeTheme(iframeRef.current, isDark);
+      }, [view.status, isDark]);
 
       React.useLayoutEffect(
         () => () => {
@@ -198,7 +196,7 @@ window.__ModuleLoader__.load({
       const handleFrameLoad = React.useCallback(() => {
         const iframe = iframeRef.current;
         if (!iframe) return;
-        syncIframeTheme(iframe, isHostDarkTheme());
+        syncIframeTheme(iframe, isDark);
         detachHashRef.current?.();
         detachHashRef.current = null;
         try {
@@ -225,7 +223,7 @@ window.__ModuleLoader__.load({
         } catch {
           // Ignore if frame window is inaccessible.
         }
-      }, []);
+      }, [isDark]);
 
       const isDarwin = typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin';
       const containerStyle = {
@@ -273,7 +271,7 @@ window.__ModuleLoader__.load({
       const canOpenSettings = hasSettingsNav();
       return h(
         'div',
-        {style: {...containerStyle, alignItems: 'center', justifyContent: 'center', padding: 24}},
+        {style: {...containerStyle, alignItems: 'center', justifyContent: 'center', paddingTop: 24, paddingRight: 24, paddingBottom: 24, paddingLeft: 24}},
         view.status === 'loading'
           ? h('p', {role: 'status', style: {margin: 0, fontSize: 13, color: 'var(--dsw-alias-label-secondary)'}}, '正在启动 Retenixa 查看器…')
           : h(
@@ -366,33 +364,16 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'configForms'],
+      inject: ['slots', 'configForms', 'theme'],
       apply(ctx) {
         const form = ctx.configForms.get('retenixa-dsh-adapter');
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config', key: '@retenixa/dsh-adapter',
         }, props => props?.view === 'summary' ? null : h(Settings, {form})));
 
-        const subscribeTheme = listener => {
-          const cleanups = [];
-          if (typeof ctx.on === 'function') {
-            cleanups.push(ctx.on('theme/change', listener));
-          }
-          if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.body) {
-            const observer = new MutationObserver(listener);
-            observer.observe(document.body, {attributes: true, attributeFilter: ['data-ds-dark-theme']});
-            cleanups.push(() => observer.disconnect());
-          }
-          return () => {
-            for (const dispose of cleanups) {
-              try { dispose?.(); } catch {}
-            }
-          };
-        };
-
         const openSettings = () => ctx.get?.('pluginNavigation')?.openBundle?.('@retenixa/dsh-adapter');
         const hasSettingsNav = () => typeof ctx.get?.('pluginNavigation')?.openBundle === 'function';
-        const MainViewer = () => h(RetenixaViewerPage, {form, openSettings, hasSettingsNav, subscribeTheme});
+        const MainViewer = ({useTheme}) => h(RetenixaViewerPage, {form, openSettings, hasSettingsNav, useTheme});
 
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',

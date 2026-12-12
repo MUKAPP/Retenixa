@@ -4,9 +4,10 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 
 | 项目 | 说明 |
 | --- | --- |
-| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.12` |
-| DSH 兼容范围 | `>=0.2.2-rc.1 <0.3.0-0`（不含 `0.3.0` 预发布版） |
-| 已验收 DSH 版本 | `0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3` |
+| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.13` |
+| DSH 兼容范围 | `>=0.3.0-rc.1 <0.4.0-0` |
+| 已验收 DSH 版本 | `0.3.0-rc.1`（官方隔离 SDK） |
+| Node.js 要求 | `^24.22.3 || >=26.13.1`（与 DSH 一致） |
 | 所需 Retenixa 核心版本 | `0.1.2`（提供只读 `locate` 命令与受控 Git 探测；同时包含 Web 查看器） |
 
 ## 安装与配置
@@ -31,7 +32,7 @@ npm --prefix ./adapters/dsh install --legacy-peer-deps --ignore-scripts --no-pac
 
 ```bash
 # 安装从 GitHub Releases 下载的 .tgz（Web 版将 desktop 替换为 web 或对应 profile 名）
-dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.12.tgz
+dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.13.tgz
 
 # 或直接安装本地源码目录（支持绝对路径或 file: 前缀）
 dsh plugin --profile desktop add ./adapters/dsh
@@ -104,7 +105,9 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 ## 宿主依赖与运行边界
 
-- **Peer 依赖**：宿主需提供 `agents`、`tools` / native executor、`workingDirectory`、`sessionProjections`、`systemPrompt`、持久 `session` 及 `storageDomain` 后端；`@modelcontextprotocol/client` 与 `zod` 随包安装。
+- **Peer 依赖**：宿主需提供 DSH `0.3.0-rc.1` 或更新的 `0.3.x`、Cordis `~4.2.0` 与 Schemastery `~3.20.0`，以及 `agents`、`tools` / native registry、`workingDirectory`、`sessionData`、`systemPrompt`、持久会话及 `storageDomain` 后端；`@modelcontextprotocol/client` 与 `zod` 随包安装。
+- **客户端依赖**：使用宿主共享的 React 19；`dsh.client.inject` 声明设置、插件管理、侧栏、布局、UI primitives 与主题插件。查看器通过 Slot 标准 `useTheme` 钩子的 `active.colorScheme` 同步明暗主题。
+- **升级边界**：本次适配将最低 DSH 版本提升至 `0.3.0-rc.1`。私有调用索引迁到 `sessionData`，保留原状态键 `retenixa-call-index`、状态版本与双域持久格式。
 - **故障策略**：核心服务不可用时，工具调用直接报错，不会退回本地缓存或静默写入其他位置。
 
 ## 验收与测试
@@ -115,26 +118,39 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 [scripts/verify-dsh.mjs](../../scripts/verify-dsh.mjs) 基于真实 DSH JSONL 持久 session 与 `storageDomain`，验证重启续接同 workflow、`generation` 推进、服务提交后响应丢失按原 ID 确认以及未知外部操作保留。
 
-使用桌面版 `app.asar` 内模块时，可在仓库根目录用 DSH 自带运行时执行：
+仓库脚本仍使用旧版宿主引导；以下命令仅在内存中替换引导模块和已移除的 AgentLoop 配置，复用原有验收断言。使用符合上表要求的 Node.js，在仓库根目录执行，并将 `TARGET` 替换为隔离 SDK 的根目录（该目录下应有 `node_modules`）：
 
 ```bash
-ELECTRON_RUN_AS_NODE=1 "D:/APP/DeepSeek Harness/DeepSeek Harness.exe" --input-type=module -e "
-import { verifyDsh } from './scripts/verify-dsh.mjs';
-const report = await verifyDsh({
-  dshRoot: 'D:/APP/DeepSeek Harness/resources/app.asar/dsh',
-  projectRoot: process.cwd(),
-});
-console.log(report.status, report.root);
-"
+node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const script = path.resolve('scripts/verify-dsh.mjs');
+let source = await readFile(script, 'utf8');
+for (const [from, to] of [
+  ["'dsh-session','dsh-session-projection'", "'dsh-session-store','dsh-session-data-persisted','dsh-session-projection'"],
+  ["'dsh-tool-executor-native'", "'dsh-tool-registry-native'"],
+  ["await mount('dsh-agent-loop',{agents:[]});", "await mount('dsh-agent-loop');"],
+]) {
+  assert.ok(source.includes(from), from);
+  source = source.replace(from, to);
+}
+source = source.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(script).href));
+const { verifyDsh } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const report = await verifyDsh({ dshRoot: 'TARGET', projectRoot: process.cwd() });
+console.log(report.status, report.dshVersion, report.root);
+NODE
 ```
 
-也可用 Node.js 直接运行模块入口，将 `dshRoot` 指向隔离安装的同版本官方 npm SDK（`0.2.2-rc.2` 与 `0.2.2-rc.3` 已在 Node.js `24.22.1` 下通过验收）。隔离宿主需提供以下模块：`dsh-session`、`dsh-session-projection`、`dsh-agent`、`dsh-llm`、`dsh-system-prompt`、`dsh-tools`、`dsh-tool-executor-native`、`dsh-session-persistence-jsonl`、`dsh-storage`、`dsh-storage-json`、`dsh-storage-domain`、`dsh-agent-loop` 及 `package.json` 声明的依赖。
+隔离宿主需提供同版本官方模块：`dsh-session-store`、`dsh-session-data-persisted`、`dsh-session-projection`、`dsh-agent`、`dsh-llm`、`dsh-system-prompt`、`dsh-tools`、`dsh-tool-registry-native`、`dsh-session-persistence-jsonl`、`dsh-storage`、`dsh-storage-json`、`dsh-storage-domain`、`dsh-agent-loop` 及 `package.json` 声明的依赖。直接挂载的是 `dsh-session-store` 和 `dsh-session-data-persisted`；`dsh-session` 在新版中是库，不再作为宿主插件挂载。`0.3.0-rc.1` 已在 Node.js `24.22.3` 下通过上述隔离验收。
 
 > 注：验收使用嵌入式显式目录（`config.workspacePath`），真实 GUI 场景下则使用宿主 `workingDirectory` 服务。通过时 `report` 返回 `status: passed`、`dshVersion`、同 session 的两次 `generation` 及保留的未知外部操作。
 
 ### 跨客户端交接验收（`verify-handoff.mjs`）
 
-[scripts/verify-handoff.mjs](../../scripts/verify-handoff.mjs) 导出 `verifyHandoff`，在 `verifyDsh` 基础上追加 Codex 客户端交接验收；需提供本机 `codex` 可执行文件路径，调用方式与 `verifyDsh` 一致。
+[scripts/verify-handoff.mjs](../../scripts/verify-handoff.mjs) 导出 `verifyHandoff`，在 `verifyDsh` 基础上追加 Codex 客户端交接验收；需提供本机 `codex` 可执行文件路径。该脚本同样沿用旧版宿主引导，运行于 DSH `0.3.x` 时需先按上节调整其所调用的 `verifyDsh` 引导。
 
 ## 实现说明（开发者参考）
 

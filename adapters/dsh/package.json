@@ -1,6 +1,6 @@
 {
   "name": "@retenixa/dsh-adapter",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "DeepSeek Harness adapter for Retenixa: local SQLite project memory with task checkpoints, versioned knowledge search, persistent workflow bindings, and request recovery",
   "icon": "./icon.svg",
   "license": "MIT",
@@ -24,8 +24,8 @@
     "./package.json": "./package.json"
   },
   "engines": {
-    "node": ">=22.19.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml"},
@@ -34,21 +34,23 @@
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-layout"
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-ui-theme"
       ],
       "platform": "web"
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session-projection": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-mcp-client": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-working-directory": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-mcp-client": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/schemastery": "~3.20.0"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.2.0",

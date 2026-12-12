@@ -13,7 +13,7 @@ const definitiveRejections = new Set(['INVALID_INPUT','NOT_FOUND','VERSION_CONFL
 const noContext = new Set(['contract_get','system_doctor']);
 const prefix = 'mcp__retenixa__';
 export const name = 'retenixa-dsh-adapter';
-export const inject = ['agents','tools','storageDomain','sessionProjections','systemPrompt'];
+export const inject = ['agents','tools','storageDomain','sessionData','systemPrompt'];
 export async function apply(ctx, config) { await install(ctx, config, createRequire(import.meta.url)); }
 function requireConfig(config) {
   for (const field of ['command','dataDir']) {
@@ -133,7 +133,7 @@ export async function install(ctx,config,requireHost=createRequire(import.meta.u
       const next={...binding,callIndex};delete next.requests;
       await bindings.put(key,next);
     }
-  projection=await ctx.sessionProjections.register({key:'retenixa-call-index',stateVersion:1,stateSchema:z.object({calls:z.array(z.object({seq:z.number().int(),id:z.string(),name:z.string(),done:z.boolean()}))}),init:()=>({calls:[]}),apply(state,event){
+  projection=await ctx.sessionData.register({key:'retenixa-call-index',stateVersion:1,stateSchema:z.object({calls:z.array(z.object({seq:z.number().int(),id:z.string(),name:z.string(),done:z.boolean()}))}),init:()=>({calls:[]}),apply(state,event){
     if(event.type==='tool/call'&&event.data.name.startsWith(prefix))return {calls:[...state.calls,{seq:event.seq,id:event.data.callId,name:event.data.name,done:false}]};
     if(event.type==='tool/result'&&event.sourceEventSeqs)return {calls:state.calls.map(c=>event.sourceEventSeqs.includes(c.seq)?{...c,done:true}:c)};
     return state;

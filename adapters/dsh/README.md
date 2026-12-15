@@ -6,7 +6,7 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 | --- | --- |
 | 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.13` |
 | DSH 兼容范围 | `>=0.3.0-rc.1 <0.4.0-0` |
-| 已验收 DSH 版本 | `0.3.0-rc.1`（官方隔离 SDK） |
+| 已验收 DSH 版本 | `0.3.0-rc.1`、`0.3.0-rc.2`（官方隔离 SDK） |
 | Node.js 要求 | `^24.22.3 || >=26.13.1`（与 DSH 一致） |
 | 所需 Retenixa 核心版本 | `0.1.2`（提供只读 `locate` 命令与受控 Git 探测；同时包含 Web 查看器） |
 
@@ -107,7 +107,7 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 - **Peer 依赖**：宿主需提供 DSH `0.3.0-rc.1` 或更新的 `0.3.x`、Cordis `~4.2.0` 与 Schemastery `~3.20.0`，以及 `agents`、`tools` / native registry、`workingDirectory`、`sessionData`、`systemPrompt`、持久会话及 `storageDomain` 后端；`@modelcontextprotocol/client` 与 `zod` 随包安装。
 - **客户端依赖**：使用宿主共享的 React 19；`dsh.client.inject` 声明设置、插件管理、侧栏、布局、UI primitives 与主题插件。查看器通过 Slot 标准 `useTheme` 钩子的 `active.colorScheme` 同步明暗主题。
-- **升级边界**：本次适配将最低 DSH 版本提升至 `0.3.0-rc.1`。私有调用索引迁到 `sessionData`，保留原状态键 `retenixa-call-index`、状态版本与双域持久格式。
+- **升级边界**：最低 DSH 版本为 `0.3.0-rc.1`。私有调用索引使用 `sessionData`，保留原状态键 `retenixa-call-index`、状态版本与双域持久格式。`0.3.0-rc.2` 的升级指南涉及自动电脑操作配置与原生构建清理，不影响本插件接口；现有版本范围已包含 `rc.2`，无需提高最低版本或迁移插件数据。
 - **故障策略**：核心服务不可用时，工具调用直接报错，不会退回本地缓存或静默写入其他位置。
 
 ## 验收与测试
@@ -144,7 +144,7 @@ console.log(report.status, report.dshVersion, report.root);
 NODE
 ```
 
-隔离宿主需提供同版本官方模块：`dsh-session-store`、`dsh-session-data-persisted`、`dsh-session-projection`、`dsh-agent`、`dsh-llm`、`dsh-system-prompt`、`dsh-tools`、`dsh-tool-registry-native`、`dsh-session-persistence-jsonl`、`dsh-storage`、`dsh-storage-json`、`dsh-storage-domain`、`dsh-agent-loop` 及 `package.json` 声明的依赖。直接挂载的是 `dsh-session-store` 和 `dsh-session-data-persisted`；`dsh-session` 在新版中是库，不再作为宿主插件挂载。`0.3.0-rc.1` 已在 Node.js `24.22.3` 下通过上述隔离验收。
+隔离宿主需提供同版本官方模块：`dsh-session-store`、`dsh-session-data-persisted`、`dsh-session-projection`、`dsh-agent`、`dsh-llm`、`dsh-system-prompt`、`dsh-tools`、`dsh-tool-registry-native`、`dsh-session-persistence-jsonl`、`dsh-storage`、`dsh-storage-json`、`dsh-storage-domain`、`dsh-agent-loop` 及 `package.json` 声明的依赖。直接挂载的是 `dsh-session-store` 和 `dsh-session-data-persisted`；`dsh-session` 在新版中是库，不再作为宿主插件挂载。`0.3.0-rc.1`、`0.3.0-rc.2` 均已在 Node.js `24.22.3` 下通过上述隔离验收，确认重启续接同一 workflow、`generation` 从 1 推进到 2、响应丢失后按原请求 ID 确认提交且任务不重复、未知外部操作保留。
 
 > 注：验收使用嵌入式显式目录（`config.workspacePath`），真实 GUI 场景下则使用宿主 `workingDirectory` 服务。通过时 `report` 返回 `status: passed`、`dshVersion`、同 session 的两次 `generation` 及保留的未知外部操作。
 

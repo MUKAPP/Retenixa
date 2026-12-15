@@ -2,8 +2,128 @@ window.__ModuleLoader__.load({
   id: '@retenixa/dsh-adapter',
   factory(require) {
     const React = require('react');
-    const {Input, Button} = require('@deepseek-ai/dsh-client-ui-primitives/client');
+    const ui = require('@deepseek-ai/dsh-client-ui-primitives/client');
+    const {Input, Button, DisclosureRow, InspectButton} = ui;
     const h = React.createElement;
+    const toolLocale = 'retenixa-tools';
+    const toolPrefix = 'mcp__retenixa__';
+    const toolViews = {
+      context_open: [ui.IconFolderOpenOutlineRegular, '打开项目记忆', 'Open project memory'],
+      context_resume: [ui.IconBranchOutlineRegular, '恢复任务上下文', 'Resume task context'],
+      task_list: [ui.IconChecklistOutlineRegular, '查询任务列表', 'List tasks'],
+      task_create: [ui.IconPlusOutlineRegular, '创建任务', 'Create task'],
+      task_claim: [ui.IconUserOutlineRegular, '认领任务', 'Claim task'],
+      task_release: [ui.IconUsersOutlineRegular, '释放任务', 'Release task'],
+      checkpoint_save: [ui.IconListPenOutlineRegular, '保存检查点', 'Save checkpoint'],
+      memory_search: [ui.IconSearchOutlineRegular, '检索项目记忆', 'Search project memory'],
+      memory_get: [ui.IconAgentPresetOutlineRegular, '读取记忆记录', 'Read memory records'],
+      knowledge_write: [ui.IconEditOutlineRegular, '写入项目知识', 'Write project knowledge'],
+      pending_requests: [ui.IconClockOutlineRegular, '列出待确认请求', 'List pending requests'],
+      request_get: [ui.IconSearchOutlineRegular, '查询请求回执', 'Check request receipt'],
+      retry_request: [ui.IconRefreshOutlineRegular, '确认或重试请求', 'Confirm or retry request'],
+      contract_get: [ui.IconCodeOutlineRegular, '读取工具契约', 'Read tool contract'],
+      system_doctor: [ui.IconCordisPluginOutlineRegular, '检查记忆服务', 'Check memory service'],
+    };
+    const toolLabels = {
+      zh: {
+        all: '全部', in_progress: '进行中', blocked: '已阻塞', completed: '已完成', abandoned: '已放弃',
+        compact: '精简视图', standard: '标准视图', full: '完整视图',
+        propose: '提出', accept: '接受', revise: '修订', dispute: '质疑', supersede: '替代', retract: '撤回',
+        preparing: '准备中', failed: '执行失败', stopped: '已中断', input: '参数', output: '结果', inspect: '查看调用记录',
+      },
+      en: {
+        all: 'All', in_progress: 'In progress', blocked: 'Blocked', completed: 'Completed', abandoned: 'Abandoned',
+        compact: 'Compact view', standard: 'Standard view', full: 'Full view',
+        propose: 'Propose', accept: 'Accept', revise: 'Revise', dispute: 'Dispute', supersede: 'Supersede', retract: 'Retract',
+        preparing: 'Preparing', failed: 'Failed', stopped: 'Interrupted', input: 'Input', output: 'Output', inspect: 'Inspect call',
+      },
+    };
+    for (const [name, [, zh, en]] of Object.entries(toolViews)) {
+      toolLabels.zh[name] = zh;
+      toolLabels.en[name] = en;
+    }
+
+    function toolSummary(name, args, t) {
+      const label = value => Object.hasOwn(toolLabels.en, value) ? t(value) : value;
+      switch (name) {
+        case 'task_list': return label(args.text('status') || 'all');
+        case 'task_create': return args.text('goal');
+        case 'task_claim': case 'task_release': return args.text('task_id')?.slice(0, 8);
+        case 'context_resume': case 'checkpoint_save': {
+          const detail = name === 'context_resume' ? args.text('view') || 'standard' : args.text('target_status');
+          return [args.text('task_id')?.slice(0, 8), label(detail)].filter(Boolean).join(' · ');
+        }
+        case 'memory_search': return args.text('query');
+        case 'knowledge_write': return [label(args.text('op')), args.text('key')].filter(Boolean).join(' · ');
+        case 'request_get': case 'retry_request': return args.text('request_id')?.slice(0, 8);
+        default: return 'Retenixa';
+      }
+    }
+
+    function toolDetail(label, text, failed = false) {
+      if (!text) return null;
+      let body = text;
+      try { body = JSON.stringify(JSON.parse(text), null, 2); } catch { /* Plain text or incomplete JSON. */ }
+      return h('div', {style: {
+        display: 'grid', gridColumn: '1 / -1', gridTemplateColumns: 'subgrid', alignItems: 'baseline',
+        padding: '12px 16px', maxHeight: 150, overflowY: 'auto',
+      }},
+        h('span', {style: {
+          position: 'sticky', top: 0, alignSelf: 'start', color: 'var(--dsw-alias-label-caption, var(--dsw-alias-label-secondary))',
+        }}, label),
+        h('span', {style: {
+          minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+          color: failed ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)',
+        }}, body),
+      );
+    }
+
+    function toolDetails(block, argsRaw, done, failed, t) {
+      const input = toolDetail(t('input'), argsRaw);
+      const output = done && toolDetail(t('output'), block.content.map(part =>
+        part.type === 'text' ? part.text : JSON.stringify(part)).join('\n') || block.error?.code, failed);
+      if (!input && !output) return null;
+      return h('div', {style: {
+        display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: 14,
+        margin: '4px 0 4px 4px', border: '0.5px solid var(--dsw-alias-border-l1)',
+        borderRadius: 'var(--dsw-radius-lg, 12px)', overflow: 'hidden',
+        background: 'var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2))',
+        font: 'var(--dsw-font-markdown-code-block-small, 12px/18px ui-monospace, monospace)',
+      }}, input, input && output && h('div', {style: {
+        gridColumn: '1 / -1', height: 0.5, background: 'var(--dsw-alias-border-l2)',
+      }}), output);
+    }
+
+    function RetenixaToolRow({toolName, block, phase, useDisclosure, inspect, t}) {
+      const {expanded, toggle} = useDisclosure();
+      const name = toolName.slice(toolPrefix.length);
+      const done = phase === 'result';
+      const stopped = done && (block.error?.code === 'interrupted' || block.meta?.stopped === true);
+      const failed = done && block.isError;
+      const summary = stopped ? t('stopped') : failed ? t('failed') : phase === 'preparing' ? t('preparing') : toolSummary(name, block.args, t);
+      const open = expanded && phase !== 'preparing';
+      const argsRaw = done ? block.call?.argsRaw : block.argsRaw;
+      return h('div', {'data-inspect-scope': true}, h(DisclosureRow, {
+        icon: h(toolViews[name][0], {size: 14}), title: t(name), running: !done,
+        expandable: phase !== 'preparing', open, onToggle: toggle, expandOnRowClick: true, keepContentWhenOpen: true,
+        collapsedContent: summary && h(React.Fragment, null,
+          h('span', {'data-shimmer-decoration': true, 'aria-hidden': true, style: {
+            flex: 'none', width: 2, height: 2, borderRadius: 1, margin: '0 8px',
+            background: 'var(--dsw-alias-label-caption)',
+          }}),
+          h('span', {style: {
+            flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+            lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+            color: stopped ? 'var(--dsw-alias-state-warn-primary)' : failed ? 'var(--dsw-alias-state-error-primary)' : undefined,
+          }}, h(ui.TextShimmer, null, summary)),
+        ),
+      }, open && h('div', null,
+        toolDetails(block, argsRaw, done, failed && !stopped, t),
+        inspect && h(InspectButton, {label: t('inspect'), onClick: inspect}),
+      )));
+    }
+
     const PANEL_ID = 'retenixa';
     const VIEWER_BASE = './retenixa-ui/';
     const STATUS_URL = './retenixa-ui/_dsh-status';
@@ -364,8 +484,14 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'configForms', 'theme'],
+      inject: ['slots', 'configForms', 'theme', 'locale'],
       apply(ctx) {
+        ctx.effect(() => ctx.locale.register(toolLocale, toolLabels));
+        ctx.slots.inject('tool.call.toolview', function* () {
+          for (const name of Object.keys(toolViews)) {
+            yield ctx.slots.register({name: 'tool.call.toolview', key: toolPrefix + name, locale: toolLocale}, RetenixaToolRow);
+          }
+        });
         const form = ctx.configForms.get('retenixa-dsh-adapter');
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config', key: '@retenixa/dsh-adapter',

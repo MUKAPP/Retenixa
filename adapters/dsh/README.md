@@ -96,6 +96,10 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 - 后端通过 `ctx.webServer` 挂载同源鉴权代理路径 `/retenixa-ui/`（仅允许已认证的 `owner` 访问且仅开放 `GET`/`HEAD`），按需懒启动 `retenixa web --require-web-token --port 0 --data-dir <dataDir>`，通过子进程环境传入随机访问能力并在代理上游请求头中注入，浏览器不会取得上游能力；配置变更、插件停用或空闲 10 分钟后自动退出子进程。维护共享锁仅在读取请求执行期间持有。
 - 独立运行的 `retenixa web` 仍保持严格的防嵌入与本机来源校验不变。
 
+### 6. 查看工具调用
+
+会话中的 15 个 Retenixa 工具使用 DSH 自带图标和中英文标题。折叠行显示操作摘要，例如「查询任务列表 · 进行中」中的「进行中」是任务筛选条件。点击调用行可展开参数和结果，失败或中断时会显示状态。
+
 ## Agent 使用规则
 
 将 [AGENTS.md 规则模板](../../docs/AGENT_RULES.md) 中的**通用规则**与 **DSH 补充规则**加入目标项目的代理指令。插件仅负责工具接入与协议提示，任务阶段保存、验证归因与结案由 Agent 按规则执行。
@@ -106,7 +110,7 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 ## 宿主依赖与运行边界
 
 - **Peer 依赖**：宿主需提供 DSH `0.3.0-rc.1` 或更新的 `0.3.x`、Cordis `~4.2.0` 与 Schemastery `~3.20.0`，以及 `agents`、`tools` / native registry、`workingDirectory`、`sessionData`、`systemPrompt`、持久会话及 `storageDomain` 后端；`@modelcontextprotocol/client` 与 `zod` 随包安装。
-- **客户端依赖**：使用宿主共享的 React 19；`dsh.client.inject` 声明设置、插件管理、侧栏、布局、UI primitives 与主题插件。查看器通过 Slot 标准 `useTheme` 钩子的 `active.colorScheme` 同步明暗主题。
+- **客户端依赖**：使用宿主共享的 React 19。`dsh.client.inject` 声明语言服务、工具调用视图、设置、插件管理、侧栏、布局、UI primitives 与主题插件。查看器通过 Slot 标准 `useTheme` 钩子的 `active.colorScheme` 同步明暗主题。
 - **升级边界**：最低 DSH 版本为 `0.3.0-rc.1`。私有调用索引使用 `sessionData`，保留原状态键 `retenixa-call-index`、状态版本与双域持久格式。`0.3.0-rc.2` 的升级指南涉及自动电脑操作配置与原生构建清理，不影响本插件接口；现有版本范围已包含 `rc.2`，无需提高最低版本或迁移插件数据。
 - **故障策略**：核心服务不可用时，工具调用直接报错，不会退回本地缓存或静默写入其他位置。
 
@@ -162,7 +166,7 @@ NODE
 | --- | --- |
 | [plugin.js](plugin.js) | 插件入口：定义原生 Config 的 `volatile` 字段与 `settings` 表单接口，监听 `loader/volatile-update` 响应配置变更，并可选挂载只读查看器同源代理 |
 | [web-proxy.js](web-proxy.js) | WebUI 托管与反代：按需懒启动 `retenixa web`，在 `ctx.webServer` 上注册经 `ctx.connection.admit` 鉴权的 `/retenixa-ui` 同源代理并改写同源帧策略与旧版路径兼容 |
-| [client.js](client.js) | 浏览器端入口：注册 `plugins.bundle.config` 设置表单、`sidebar.panellist` 左侧栏入口与 `main` 主区查看器面板，负责状态引导、主题同步与浏览 hash 恢复 |
+| [client.js](client.js) | 浏览器端入口：注册 `tool.call.toolview` 工具调用行、`plugins.bundle.config` 设置表单、`sidebar.panellist` 左侧栏入口与 `main` 主区查看器面板，负责主题同步与浏览位置恢复 |
 | [index.js](index.js) | 核心适配逻辑：按 Agent 作用域注册工具，排队调用前校验会话当前目录；嵌入模式调用 `install(ctx, config, hostRequire)` 时仍支持显式 `workspacePath` |
 
 ### 关键行为约定

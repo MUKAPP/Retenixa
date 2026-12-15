@@ -1,6 +1,6 @@
 {
   "name": "@retenixa/dsh-adapter",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "DeepSeek Harness adapter for Retenixa: local SQLite project memory with task checkpoints, versioned knowledge search, persistent workflow bindings, and request recovery",
   "icon": "./icon.svg",
   "license": "MIT",
@@ -31,6 +31,8 @@
     "bundle": {"patch": "./cordis.patch.yml"},
     "client": {
       "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-tool",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-ui-sidebar",

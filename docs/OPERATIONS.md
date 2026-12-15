@@ -7,6 +7,7 @@
 默认数据目录：Windows 为 `%LOCALAPPDATA%/Retenixa`；macOS 为 `$HOME/Library/Application Support/Retenixa`；其他 Unix 优先使用绝对路径 `$XDG_DATA_HOME/retenixa`，否则使用 `$HOME/.local/share/retenixa`。可通过 `--data-dir` 显式指定绝对路径。`--help`、`--version`、`schema`、`locate` 与 `host-init` 无需默认数据目录即可运行。服务启动 `serve` 时自动初始化数据库，数据不写入项目仓库。
 
 - **存储要求**：请将数据库保存在本机磁盘，切勿将活动数据库作为普通文件放在网盘同步目录或网络共享中并发使用。
+- **并发启动**：同一数据目录下，进程先持有共享维护锁，再通过 `initialize.lock` 串行完成 WAL 配置、Schema 迁移和搜索索引检查。等待初始化锁超过 5 秒会返回 `StorageBusy`。初始化结束后自动释放锁，锁文件会保留，请勿手动删除。已启动的服务可以并发处理请求。
 - **敏感信息**：不要将密码、访问令牌、密钥或恢复码写进记忆，仅记录必要的配置位置和脱敏现象。
 
 以下命令示例假设 `retenixa.exe` 已在 `PATH` 中，否则替换为实际可执行文件路径：

@@ -5,13 +5,45 @@ use crate::{
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 pub const SCHEMA_VERSION: i64 = 7;
 pub const APPLICATION_ID: i64 = 0x52544e58;
+
+// Keep this file in place so concurrent openers always lock the same inode.
+fn lock_initialization(root: &Path) -> Result<File> {
+    let path = root.join("initialize.lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    permissions::secure_file(&path)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+            Err(TryLockError::WouldBlock) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(DomainError::storage("等待数据库初始化锁超时（5 秒）"));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+        }
+    }
+}
+
+fn startup_error(stage: &str, mut error: DomainError) -> DomainError {
+    error.message.0 = format!("{stage}：{}", error.message.0);
+    error
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub root: PathBuf,
@@ -38,14 +70,26 @@ impl Store {
             root,
             _gate: Arc::new(gate),
         };
-        let mut conn = store.connect_create()?;
+        // The shared maintenance lock outlives this initialization-only guard.
+        let _initialization = lock_initialization(&store.root)?;
+        let mut conn = store
+            .connect_create()
+            .map_err(|e| startup_error("打开和配置数据库", e))?;
         if rusqlite::version_number() < 3_051_003 {
             return Err(DomainError::new(
                 ErrorCode::SchemaUnsupported,
                 "SQLite 必须包含 WAL-reset 修复",
             ));
         }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| startup_error("启用 WAL", e.into()))?;
+        Self::initialize_schema(&mut conn).map_err(|e| startup_error("初始化 schema", e))?;
+        drop(conn);
+        crate::search::rebuild(&store, false).map_err(|e| startup_error("初始化搜索索引", e))?;
+        permissions::secure_file(&store.db_path())?;
+        Ok(store)
+    }
+    fn initialize_schema(conn: &mut Connection) -> Result<()> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
@@ -80,10 +124,7 @@ impl Store {
         }
         migrate_after_search(&tx)?;
         tx.commit()?;
-        drop(conn);
-        crate::search::rebuild(&store, false)?;
-        permissions::secure_file(&store.db_path())?;
-        Ok(store)
+        Ok(())
     }
     pub fn db_path(&self) -> PathBuf {
         self.root.join("retenixa.sqlite3")

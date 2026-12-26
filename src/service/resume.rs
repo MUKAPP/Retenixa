@@ -45,127 +45,11 @@ impl Service {
                 saved.sha256 = reported.sha256.clone();
             }
         }
-        let knowledge_refs = ref_rows::<KnowledgeReference>(
-            &tx,
-            "checkpoint_knowledge_refs",
-            &a.project,
-            &checkpoint,
-        )?;
-        let evidence_refs = ref_rows::<EvidenceReference>(
-            &tx,
-            "checkpoint_evidence_refs",
-            &a.project,
-            &checkpoint,
-        )?;
-        let mut fixed_knowledge = Vec::new();
-        let mut fixed_evidence = Vec::new();
         let mut delta = Vec::new();
-        for r in &knowledge_refs {
-            let row=tx.query_row("SELECT v.claim,v.content_hash,v.status,k.current_revision,k.status FROM knowledge_revisions v LEFT JOIN knowledge k ON v.project_id=k.project_id AND v.id=k.id WHERE v.project_id=?1 AND v.id=?2 AND v.revision=?3",params![a.project,r.knowledge_id.0,r.revision.0],|q|Ok((q.get::<_,Option<String>>(0)?,q.get::<_,String>(1)?,q.get::<_,String>(2)?,q.get::<_,Option<i64>>(3)?,q.get::<_,Option<String>>(4)?))).optional()?;
-            match row {
-                None => delta.push(change(
-                    DeltaKind::Missing,
-                    &r.knowledge_id.0,
-                    Some(r.revision.0),
-                    None,
-                    "固定知识版本不存在",
-                )),
-                Some((None, _, _, rev, _)) => delta.push(change(
-                    DeltaKind::Purged,
-                    &r.knowledge_id.0,
-                    Some(r.revision.0),
-                    rev,
-                    "固定知识正文已清除",
-                )),
-                Some((Some(claim), hash, status, current, current_status)) => {
-                    if util::hash(&claim) != hash
-                        || r.content_sha256.as_ref().is_some_and(|h| h.0 != hash)
-                    {
-                        delta.push(change(
-                            DeltaKind::Unknown,
-                            &r.knowledge_id.0,
-                            Some(r.revision.0),
-                            current,
-                            "固定版本哈希不一致，正文不能作为完整依据",
-                        ));
-                        continue;
-                    }
-                    fixed_knowledge.push(FixedKnowledge {
-                        knowledge_id: r.knowledge_id.clone(),
-                        revision: r.revision.clone(),
-                        claim: Text(claim),
-                        content_sha256: Sha256(hash),
-                        status: serde_json::from_value(json!(status))?,
-                    });
-                    if current_status.as_deref() == Some("retracted") {
-                        delta.push(change(
-                            DeltaKind::Retracted,
-                            &r.knowledge_id.0,
-                            Some(r.revision.0),
-                            current,
-                            "当前知识已撤回；历史正文保留但须复核",
-                        ));
-                    } else if current_status.as_deref() == Some("disputed") {
-                        delta.push(change(
-                            DeltaKind::Disputed,
-                            &r.knowledge_id.0,
-                            Some(r.revision.0),
-                            current,
-                            "当前知识处于争议状态",
-                        ));
-                    } else if current != Some(r.revision.0) {
-                        delta.push(change(
-                            if current.is_none() {
-                                DeltaKind::Missing
-                            } else {
-                                DeltaKind::Changed
-                            },
-                            &r.knowledge_id.0,
-                            Some(r.revision.0),
-                            current,
-                            &format!(
-                                "当前知识版本/状态已变化，状态={}",
-                                current_status.unwrap_or_else(|| "missing".into())
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        for r in &evidence_refs {
-            let row=tx.query_row("SELECT source_json,observation,content_hash FROM evidence WHERE project_id=?1 AND id=?2 AND revision=?3",params![a.project,r.evidence_id.0,r.source_revision.0],|q|Ok((q.get::<_,String>(0)?,q.get::<_,Option<String>>(1)?,q.get::<_,String>(2)?))).optional()?;
-            match row {
-                None => delta.push(change(
-                    DeltaKind::Missing,
-                    &r.evidence_id.0,
-                    Some(r.source_revision.0),
-                    None,
-                    "固定证据不存在",
-                )),
-                Some((source, observation, hash)) => {
-                    if hash != r.content_sha256.0 {
-                        delta.push(change(
-                            DeltaKind::Unknown,
-                            &r.evidence_id.0,
-                            Some(r.source_revision.0),
-                            Some(r.source_revision.0),
-                            "证据内容哈希不一致",
-                        ));
-                    } else {
-                        fixed_evidence.push(serde_json::from_str::<FixedEvidence>(&source)?);
-                        if observation.is_none() {
-                            delta.push(change(
-                                DeltaKind::Purged,
-                                &r.evidence_id.0,
-                                Some(r.source_revision.0),
-                                Some(r.source_revision.0),
-                                "证据正文已清除，保留来源元数据",
-                            ));
-                        }
-                    }
-                }
-            }
-        }
+        let (knowledge_refs, fixed_knowledge) =
+            pinned_knowledge(&tx, &a.project, &checkpoint, &mut delta)?;
+        let (evidence_refs, fixed_evidence) =
+            pinned_evidence(&tx, &a.project, &checkpoint, &mut delta)?;
         let page_signature = util::hash(util::canonical(&json!({
             "project":a.project,"task":input.task_id,"checkpoint":checkpoint,"view":input.view,
             "knowledge":fixed_knowledge.iter().map(|r| (&r.knowledge_id,&r.revision)).collect::<Vec<_>>(),
@@ -796,6 +680,157 @@ fn change(
         applicability: Applicability::NeedsReview,
     }
 }
+fn pinned_knowledge(
+    conn: &Connection,
+    project: &str,
+    checkpoint: &str,
+    delta: &mut Vec<ContextDelta>,
+) -> Result<(Vec<KnowledgeReference>, Vec<FixedKnowledge>)> {
+    let mut stmt = conn.prepare(
+        "SELECT r.ref_json,v.content_hash,v.claim,v.status,k.current_revision,k.status
+         FROM checkpoint_knowledge_refs r
+         LEFT JOIN knowledge_revisions v ON v.project_id=r.project_id AND v.id=r.object_id AND v.revision=r.revision
+         LEFT JOIN knowledge k ON k.project_id=v.project_id AND k.id=v.id
+         WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
+    )?;
+    let mut rows = stmt.query(params![project, checkpoint])?;
+    let mut refs = Vec::new();
+    let mut fixed = Vec::new();
+    while let Some(row) = rows.next()? {
+        let r: KnowledgeReference = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let current: Option<i64> = row.get(4)?;
+        // The hash is NOT NULL on a stored revision, even when its claim is purged.
+        match (
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ) {
+            (None, _) => delta.push(change(
+                DeltaKind::Missing,
+                &r.knowledge_id.0,
+                Some(r.revision.0),
+                None,
+                "固定知识版本不存在",
+            )),
+            (Some(_), None) => delta.push(change(
+                DeltaKind::Purged,
+                &r.knowledge_id.0,
+                Some(r.revision.0),
+                current,
+                "固定知识正文已清除",
+            )),
+            (Some(hash), Some(claim))
+                if util::hash(&claim) != hash
+                    || r.content_sha256.as_ref().is_some_and(|h| h.0 != hash) =>
+            {
+                delta.push(change(
+                    DeltaKind::Unknown,
+                    &r.knowledge_id.0,
+                    Some(r.revision.0),
+                    current,
+                    "固定版本哈希不一致，正文不能作为完整依据",
+                ));
+            }
+            (Some(hash), Some(claim)) => {
+                let status: String = row.get(3)?;
+                let current_status: Option<String> = row.get(5)?;
+                fixed.push(FixedKnowledge {
+                    knowledge_id: r.knowledge_id.clone(),
+                    revision: r.revision.clone(),
+                    claim: Text(claim),
+                    content_sha256: Sha256(hash),
+                    status: serde_json::from_value(json!(status))?,
+                });
+                if current_status.as_deref() == Some("retracted") {
+                    delta.push(change(
+                        DeltaKind::Retracted,
+                        &r.knowledge_id.0,
+                        Some(r.revision.0),
+                        current,
+                        "当前知识已撤回；历史正文保留但须复核",
+                    ));
+                } else if current_status.as_deref() == Some("disputed") {
+                    delta.push(change(
+                        DeltaKind::Disputed,
+                        &r.knowledge_id.0,
+                        Some(r.revision.0),
+                        current,
+                        "当前知识处于争议状态",
+                    ));
+                } else if current != Some(r.revision.0) {
+                    delta.push(change(
+                        if current.is_none() {
+                            DeltaKind::Missing
+                        } else {
+                            DeltaKind::Changed
+                        },
+                        &r.knowledge_id.0,
+                        Some(r.revision.0),
+                        current,
+                        &format!(
+                            "当前知识版本/状态已变化，状态={}",
+                            current_status.unwrap_or_else(|| "missing".into())
+                        ),
+                    ));
+                }
+            }
+        }
+        refs.push(r);
+    }
+    Ok((refs, fixed))
+}
+
+fn pinned_evidence(
+    conn: &Connection,
+    project: &str,
+    checkpoint: &str,
+    delta: &mut Vec<ContextDelta>,
+) -> Result<(Vec<EvidenceReference>, Vec<FixedEvidence>)> {
+    let mut stmt = conn.prepare(
+        "SELECT r.ref_json,e.content_hash,e.source_json,e.observation IS NULL
+         FROM checkpoint_evidence_refs r
+         LEFT JOIN evidence e ON e.project_id=r.project_id AND e.id=r.object_id AND e.revision=r.revision
+         WHERE r.project_id=?1 AND r.checkpoint_id=?2 ORDER BY r.object_id,r.revision",
+    )?;
+    let mut rows = stmt.query(params![project, checkpoint])?;
+    let mut refs = Vec::new();
+    let mut fixed = Vec::new();
+    while let Some(row) = rows.next()? {
+        let r: EvidenceReference = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        match row.get::<_, Option<String>>(1)? {
+            None => delta.push(change(
+                DeltaKind::Missing,
+                &r.evidence_id.0,
+                Some(r.source_revision.0),
+                None,
+                "固定证据不存在",
+            )),
+            Some(hash) if hash != r.content_sha256.0 => {
+                delta.push(change(
+                    DeltaKind::Unknown,
+                    &r.evidence_id.0,
+                    Some(r.source_revision.0),
+                    Some(r.source_revision.0),
+                    "证据内容哈希不一致",
+                ));
+            }
+            Some(_) => {
+                fixed.push(serde_json::from_str(&row.get::<_, String>(2)?)?);
+                if row.get::<_, bool>(3)? {
+                    delta.push(change(
+                        DeltaKind::Purged,
+                        &r.evidence_id.0,
+                        Some(r.source_revision.0),
+                        Some(r.source_revision.0),
+                        "证据正文已清除，保留来源元数据",
+                    ));
+                }
+            }
+        }
+        refs.push(r);
+    }
+    Ok((refs, fixed))
+}
+
 fn ref_rows<T: serde::de::DeserializeOwned>(
     conn: &Connection,
     table: &str,

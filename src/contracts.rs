@@ -444,6 +444,8 @@ pub enum MemoryRecord {
 pub enum FoundMemoryRecord {
     Knowledge {
         id: Identifier,
+        key: Identifier,
+        scope: KnowledgeScope,
         revision: Revision,
         availability: RecordAvailability,
         claim: Option<Text>,

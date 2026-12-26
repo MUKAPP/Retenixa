@@ -297,10 +297,7 @@ impl Service {
         for op in &snapshot.unresolved_operations {
             requirements.push(ResumeRequirement {
                 subject_id: op.operation_id.clone(),
-                action: Text(format!(
-                    "使用宿主 {} 核查结果；不要盲目重执行。{}",
-                    op.host.0, op.verification_method.0
-                )),
+                action: Text("按 operation_id 查阅快照中的未结操作，使用其 verification_method 在原宿主核查结果；不要盲目重执行。".into()),
                 available_evidence: Vec::new(),
             });
         }
@@ -362,6 +359,7 @@ impl Service {
         if input.ids.is_empty() || input.ids.len() > 100 {
             return Err(DomainError::invalid("memory_get 需要 1—100 个 ID"));
         }
+        util::validate_budget(input.byte_budget)?;
         let mut conn = self.store.connect_query()?;
         let tx = conn.transaction()?;
         let a = self.access(&tx, &input.context_id.0, false)?;
@@ -384,57 +382,49 @@ impl Service {
         if offset > input.ids.len() {
             return Err(DomainError::invalid("cursor 越界"));
         }
+        let envelope = |next: Option<&str>| {
+            util::payload_bytes(&MemoryGetOutput {
+                records: &[],
+                has_more: next.is_some(),
+                next_cursor: next,
+            })
+        };
+        let terminal = envelope(None)?;
         let mut records = Vec::new();
-        let mut at = offset;
-        while at < input.ids.len() {
-            let record = memory_record(
-                &tx,
-                &a.project,
-                &input.ids[at].0,
-                input.revision.as_ref().map(|r| r.0),
-            )?;
+        let mut body_bytes = 0;
+        let mut count = 0;
+        let mut next = None;
+        let mut threshold = input.byte_budget as usize;
+        for (at, id) in input.ids.iter().enumerate().skip(offset) {
+            let record =
+                memory_record(&tx, &a.project, &id.0, input.revision.as_ref().map(|r| r.0))?;
+            body_bytes += util::payload_bytes(&record)? + usize::from(!records.is_empty());
             records.push(record);
-            let more = at + 1 < input.ids.len();
-            let next = if more {
-                Some(util::cursor(&json!({"filter":filter,"offset":at+1}))?)
-            } else {
-                None
-            };
-            let page = MemoryGetOutput {
-                records: &records,
-                has_more: more,
-                next_cursor: next.as_deref(),
-            };
-            if let Err(e) = util::budget(&page, input.byte_budget, Some(input.ids[at].0.clone())) {
-                records.pop();
-                if records.is_empty() {
-                    return Err(e);
-                }
-                let next = util::cursor(&json!({"filter":filter,"offset":at}))?;
-                let out = util::budget(
-                    MemoryGetOutput {
-                        records: &records,
-                        has_more: true,
-                        next_cursor: Some(&next),
-                    },
-                    input.byte_budget,
-                    Some(input.ids[at].0.clone()),
-                )?;
-                tx.commit()?;
-                return util::json(&out);
+            // The entire remainder may be cheaper than one record plus its cursor.
+            // Until a page fits, retain the cheapest one for the budget diagnostic.
+            if count > 0 && terminal + body_bytes > threshold {
+                break;
             }
-            at += 1;
+            let cursor = (at + 1 < input.ids.len())
+                .then(|| util::cursor(&json!({"filter":filter,"offset":at+1})))
+                .transpose()?;
+            let bytes = envelope(cursor.as_deref())? + body_bytes;
+            if count == 0 || bytes <= threshold {
+                count = records.len();
+                next = cursor;
+                threshold = bytes.max(input.byte_budget as usize);
+            }
         }
+        tx.commit()?;
         let out = util::budget(
             MemoryGetOutput {
-                records: &records,
-                has_more: false,
-                next_cursor: None,
+                records: &records[..count],
+                has_more: next.is_some(),
+                next_cursor: next.as_deref(),
             },
             input.byte_budget,
-            None,
+            input.ids.get(offset).map(|id| id.0.clone()),
         )?;
-        tx.commit()?;
         util::json(&out)
     }
 }
@@ -832,9 +822,10 @@ fn memory_record(
     id: &str,
     revision: Option<i64>,
 ) -> Result<MemoryRecord> {
-    if let Some((r,claim,hash,status,meta))=conn.query_row("SELECT v.revision,v.claim,v.content_hash,v.status,v.metadata_json FROM knowledge_revisions v JOIN knowledge k ON v.project_id=k.project_id AND v.id=k.id WHERE v.project_id=?1 AND v.id=?2 AND v.revision=coalesce(?3,k.current_revision)",params![project,id,revision],|r|Ok((r.get(0)?,r.get::<_,Option<String>>(1)?,r.get(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()? {
+    if let Some((r,claim,hash,status,meta,key,scope))=conn.query_row("SELECT v.revision,v.claim,v.content_hash,v.status,v.metadata_json,k.key,k.scope_json FROM knowledge_revisions v JOIN knowledge k ON v.project_id=k.project_id AND v.id=k.id WHERE v.project_id=?1 AND v.id=?2 AND v.revision=coalesce(?3,k.current_revision)",params![project,id,revision],|r|Ok((r.get(0)?,r.get::<_,Option<String>>(1)?,r.get(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get(5)?,r.get::<_,String>(6)?))).optional()? {
         return Ok(MemoryRecord::Found(FoundMemoryRecord::Knowledge {
             id: Identifier(id.into()), revision: Revision(r), availability: availability(&claim),
+            key: Identifier(key), scope: serde_json::from_str(&scope)?,
             claim: claim.map(Text), content_sha256: Sha256(hash),
             status: serde_json::from_value(Value::String(status))?, metadata: serde_json::from_str(&meta)?,
         }));

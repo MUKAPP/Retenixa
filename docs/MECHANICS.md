@@ -21,7 +21,9 @@
 
 > 需要完整原始快照和固定引用时，可按检查点 ID 直接调用 `memory_get`。
 
-- **相关候选**：依据观测文件路径、固定知识的路径范围与阻塞项检索。每条摘要含 ID、`revision`、`key`、命中原因、适用性和最多 100 字摘录。候选不会自动纳入固定依据，正文需按 ID 和 `revision` 调用 `memory_get` 读取。
+- **相关候选**：依据观测文件路径、固定知识的路径范围与阻塞项检索。每条摘要含 ID、`revision`、`key`、命中原因、适用性和最多 100 字摘录。候选不会自动纳入固定依据。按 ID 和 `revision` 调用 `memory_get` 时，知识记录同时返回 `key` 和 `scope`，可据此核对工作区、路径与前提条件。
+- **未结操作**：以恢复要求的 `subject_id` 对应快照中 `unresolved_operations` 的 `operation_id`，按原始 `host` 和 `verification_method` 核查结果。
+- **批量补读**：`memory_get` 优先返回能放下的完整末页，否则按输入顺序返回预算内最长的非空前缀并附游标。若两者均超预算，`min_required_bytes` 取可用页面中较小的字节数。
 - **单载荷预算与裁剪**：恢复与检索的 `byte_budget` 仅计一份 UTF-8 JSON 载荷（MCP `structuredContent`），不计兼容镜像。预算不足时依次省略相关候选、固定正文、历史细节及其他非核心元数据，并在 `omitted_sections` 中标明。仅当必要载荷仍超预算时返回 `BUDGET_TOO_SMALL`，可参考 `min_required_bytes` 调整，或查看 `largest_fields` 中的字节数及占比。
 - **翻页与补读**：返回 `next_cursor` 时沿用同一 `view` 翻页；若 `fixed_reference_bodies` 被标记省略但无游标，按固定引用的 ID 和版本调用 `memory_get` 补读。
 - **文件指纹预算**：保存与恢复时对相关文件流式计算 SHA-256，单文件上限 32 MiB，单次观测累计上限 128 MiB。超限文件的指纹标为 `unknown`，大体积构建产物不宜纳入相关路径。

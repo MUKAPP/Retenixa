@@ -41,3 +41,7 @@ jobs:
         run: cargo build --locked
       - name: Run existing cross-process verification
         run: node scripts/verify-core.mjs .
+      - name: Verify debug viewer
+        uses: ./.github/actions/verify-viewer
+        env:
+          PACKAGED_CORE: ${{ runner.os == 'Windows' && './target/debug/retenixa.exe' || './target/debug/retenixa' }}

@@ -2,7 +2,7 @@
 
 **基于本地 SQLite 的 MCP 项目记忆服务，面向多客户端与多 Git worktree 提供可靠的任务接续、版本化知识检索与并发写入协调。**
 
-> 验证平台：**Windows x86_64** ｜ 核心版本：`0.1.3` ｜ DSH 适配插件：`0.1.13` ｜ 协议：[MIT](LICENSE)
+> 验证平台：**Windows x86_64** ｜ [核心版本](Cargo.toml) ｜ [DSH 适配插件版本](adapters/dsh/package.json) ｜ 协议：[MIT](LICENSE)
 
 Retenixa 将任务进度、项目知识、失败经验和交接依据存入本机 SQLite，让不同会话、不同 MCP 客户端共享同一份项目上下文，减少重复调查并保留可追溯的工作依据。恢复任务时，同时返回**保存时的上下文**与**当前现场变化**（知识版本变更、相关文件变动与未结操作），并通过版本与归属校验防止多 Agent 并发覆盖。
 
@@ -61,17 +61,9 @@ cargo build --release --locked
 
 #### 方式 B：DSH 适配插件
 
-通过 DSH 原生 CLI 或界面安装（详见 [DSH 适配插件文档](adapters/dsh/README.md)）：
+从 [GitHub Releases](https://github.com/MUKAPP/Retenixa/releases) 下载适配插件的 `.tgz`，在 DSH「**插件**」→「**添加插件**」中选择该文件并启用。插件不包含核心程序，仍需准备上面的 `retenixa.exe`。
 
-- **DSH CLI**（桌面版操作前须先完全退出桌面应用，Web 版将 `desktop` 改为 `web` 或对应 profile 名）：
-  ```bash
-  # 从 GitHub Release 下载的 .tgz 安装
-  dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.13.tgz
-
-  # 或从本地源码目录安装
-  dsh plugin --profile desktop add ./adapters/dsh
-  ```
-- **DSH GUI**：在左侧栏打开「**插件**」→ 点击「**添加插件**」，填入本地 `.tgz` 路径或本地包目录路径安装并启用。
+如需使用 CLI 或从本地源码目录安装，请按 [DSH 适配插件安装说明](adapters/dsh/README.md#2-通过-dsh-原生方式安装插件) 操作。安装本地目录时 DSH 只创建链接，需先在适配器目录安装依赖。
 
 安装后，在插件详情页填写以下设置并保存（旧版若停用了组件，请先启用）：
 

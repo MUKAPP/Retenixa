@@ -116,7 +116,7 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 ## 验收与测试
 
-验证前需在仓库根目录执行 `cargo build --locked`（验收脚本固定使用 `target/debug/retenixa.exe`）。打包产物与验收日志均写入 `target`，不纳入版本控制。
+默认在仓库根目录执行 `cargo build --locked`，验收脚本使用当前平台的 `target/debug/retenixa`（Windows 为 `target/debug/retenixa.exe`）。如需验证其他构建产物，可向 `verifyDsh` 或 `verifyHandoff` 传入 `binaryPath`。验收数据写入 `target/dsh-verification/`。
 
 ### 隔离 SDK 验收（`verify-dsh.mjs`）
 

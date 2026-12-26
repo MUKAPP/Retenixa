@@ -66,6 +66,6 @@ export async function apply(ctx, config) {
   });
   ctx.effect(() => async () => { disposed = true; await webProxy.dispose(); await serial; if (mounted) await mounted.dispose(); });
   ctx.inject(['settings'], child => child.effect(() => child.settings.configure({auto: false}, ctx.fiber)));
-  ctx.inject(['webServer', 'connection'], webCtx => webProxy.mount(webCtx));
+  ctx.inject(['webServer'], webCtx => webProxy.mount(webCtx));
   await schedule();
 }

@@ -453,14 +453,10 @@ export function createWebViewerProxy({ getConfig, logger }) {
         webCtx.webServer.register({
           kind: 'prefix',
           path: WEB_PROXY_PREFIX,
-          handler: async (req, res) => {
+          auth: 'required',
+          handler: async (req, res, peer) => {
             const headOnly = req.method === 'HEAD';
-            const admission = webCtx.connection.admit(req);
-            if ('rejection' in admission) {
-              sendText(res, admission.rejection, admission.rejection === 401 ? 'unauthorized' : 'forbidden', {}, headOnly);
-              return;
-            }
-            if (admission.peer.principal.kind !== 'owner') {
+            if (peer?.principal.kind !== 'owner') {
               sendText(res, 403, 'forbidden', {}, headOnly);
               return;
             }

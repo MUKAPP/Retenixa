@@ -165,7 +165,7 @@ NODE
 | 文件 | 职责 |
 | --- | --- |
 | [plugin.js](plugin.js) | 插件入口：定义原生 Config 的 `volatile` 字段与 `settings` 表单接口，监听 `loader/volatile-update` 响应配置变更，并可选挂载只读查看器同源代理 |
-| [web-proxy.js](web-proxy.js) | WebUI 托管与反代：按需懒启动 `retenixa web`，在 `ctx.webServer` 上注册经 `ctx.connection.admit` 鉴权的 `/retenixa-ui` 同源代理并改写同源帧策略与旧版路径兼容 |
+| [web-proxy.js](web-proxy.js) | WebUI 托管与反代：在 `ctx.webServer` 上注册要求宿主鉴权的 `/retenixa-ui` 同源代理，仅允许宿主传入的 `owner` 访问；按需启动 `retenixa web`，改写同源帧策略并兼容旧版路径 |
 | [client.js](client.js) | 浏览器端入口：注册 `tool.call.toolview` 工具调用行、`plugins.bundle.config` 设置表单、`sidebar.panellist` 左侧栏入口与 `main` 主区查看器面板，负责主题同步与浏览位置恢复 |
 | [index.js](index.js) | 核心适配逻辑：按 Agent 作用域注册工具，排队调用前校验会话当前目录；嵌入模式调用 `install(ctx, config, hostRequire)` 时仍支持显式 `workspacePath` |
 

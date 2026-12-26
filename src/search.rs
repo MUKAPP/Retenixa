@@ -7,11 +7,30 @@ use std::{
     collections::{BTreeSet, HashMap},
     sync::LazyLock,
 };
-pub const TOKENIZER_VERSION: &str = "jieba-rs-0.11.0-default-search-hmm0-ident-fields-v2";
-pub const RANKING_VERSION: &str = "strict-path-weights-attempt-dedup-v2";
+pub const TOKENIZER_VERSION: &str = "jieba-rs-0.11.0-default-search-hmm0-ident-fields-paths-v3";
+pub const RANKING_VERSION: &str = "strict-path-weights-attempt-dedup-key-v3";
 /// FTS columns: body, key, conditions, tags.
 pub const BM25: &str = "bm25(search_fts, 1.0, 8.0, 4.0, 2.0)";
 static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
+pub(crate) fn normalized_path(path: &str) -> Result<String> {
+    let p = path.replace('\\', "/");
+    let p = std::path::Path::new(&p);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(DomainError::invalid("path_prefix 必须项目内相对路径"));
+    }
+    let value = p
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    if value.is_empty() {
+        return Err(DomainError::invalid("path_prefix 不能为空"));
+    }
+    Ok(value)
+}
 pub fn tokenize(text: &str) -> String {
     let mut terms = BTreeSet::new();
     for token in JIEBA.cut_for_search(text, false) {
@@ -272,7 +291,7 @@ fn unindexed_attempt_documents(
         .workspace
         .related_files
         .iter()
-        .map(|p| p.path.0.replace('\\', "/"))
+        .map(|p| normalized_path(&p.path.0).unwrap_or_else(|_| p.path.0.replace('\\', "/")))
         .collect();
     let mut occurrences = HashMap::new();
     snapshot

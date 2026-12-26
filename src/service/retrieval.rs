@@ -7,7 +7,7 @@ const FILTER: &str = r#"d.project_id=:project AND (:kind='all' OR d.kind=:kind)
  AND (:path IS NULL OR NOT EXISTS(SELECT 1 FROM search_document_paths p WHERE p.row_id=d.row_id) OR EXISTS(SELECT 1 FROM search_document_paths p WHERE p.row_id=d.row_id AND (p.path=:path OR substr(p.path,1,length(:path)+1)=:path||'/' OR substr(:path,1,length(p.path)+1)=p.path||'/')))
  AND (:conditions='[]' OR NOT EXISTS(SELECT 1 FROM json_each(d.conditions_json)) OR EXISTS(SELECT 1 FROM json_each(:conditions) wanted JOIN json_each(d.conditions_json) actual ON actual.value=wanted.value))"#;
 const COLUMNS: &str = "d.doc_id,d.kind,d.entity_id,d.revision,d.task_id,d.workspace_id,d.key,d.status,d.conditions_json,d.body_json,d.body_text,(SELECT json_group_array(p.path) FROM search_document_paths p WHERE p.row_id=d.row_id)";
-const LITERAL_COLUMNS: &str = "d.doc_id,d.entity_id,d.key,d.body_text,d.conditions_json,json_extract(d.body_json,'$.metadata.search_tags'),(SELECT json_group_array(p.path) FROM search_document_paths p WHERE p.row_id=d.row_id)";
+const LITERAL_COLUMNS: &str = "d.doc_id,d.entity_id,d.body_text,d.conditions_json,json_extract(d.body_json,'$.metadata.search_tags'),(SELECT json_group_array(p.path) FROM search_document_paths p WHERE p.row_id=d.row_id)";
 const LITERAL_WINDOW: usize = 500;
 const LITERAL_SCAN_LIMIT: usize = 5_000;
 const NEAR_PATH: &str = "(substr(p.path,1,length(:rank_path)+1)=:rank_path||'/' OR substr(:rank_path,1,length(p.path)+1)=p.path||'/' OR p.path=:query_dir OR substr(p.path,1,length(:query_dir)+1)=:query_dir||'/')";
@@ -59,25 +59,6 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
             rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(e))
         })?,
     })
-}
-fn prefix(path: &str) -> Result<String> {
-    let p = path.replace('\\', "/");
-    let p = std::path::Path::new(&p);
-    if p.is_absolute()
-        || p.components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return Err(DomainError::invalid("搜索 path_prefix 必须项目内相对路径"));
-    }
-    let value = p
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    if value.is_empty() {
-        return Err(DomainError::invalid("搜索路径不能为空"));
-    }
-    Ok(value)
 }
 fn literal_array_contains(json: &str, query: &str) -> Result<bool> {
     Ok(serde_json::from_str::<Vec<String>>(json)?
@@ -222,7 +203,7 @@ impl Service {
             .workspace
             .related_files
             .iter()
-            .filter_map(|file| prefix(&file.path.0).ok())
+            .filter_map(|file| search::normalized_path(&file.path.0).ok())
             .collect();
         observed_files.sort();
         observed_files.dedup();
@@ -343,10 +324,11 @@ impl Service {
             .scope
             .path_prefix
             .as_ref()
-            .map(|p| prefix(&p.0))
+            .map(|p| search::normalized_path(&p.0))
             .transpose()?;
         input.scope.conditions.sort_by(|a, b| a.0.cmp(&b.0));
         input.scope.conditions.dedup_by(|a, b| a.0 == b.0);
+        util::validate_budget(input.byte_budget)?;
         let terms = search::query_terms(&input.query);
         if terms.len() > 256 {
             return Err(DomainError::invalid("搜索分词超过 256 项，请缩短查询"));
@@ -381,17 +363,13 @@ impl Service {
             &json!({"project":a.project,"workspace":workspace,"query":input.query,"kind":kind,"scope":input.scope,"path":requested_path,"tokenizer":search::TOKENIZER_VERSION,"ranking":search::RANKING_VERSION}),
         )?);
         let query_lower = input.query.to_lowercase();
-        let query_path = prefix(&input.query).ok();
+        let query_path = search::normalized_path(&input.query).ok();
         let query_dir = query_path
             .as_deref()
             .and_then(|p| p.rsplit_once('/').map(|(dir, _)| dir));
         let rank_path = requested_path.as_deref().or(query_path.as_deref());
-        let mut mode = if input.query.chars().count() <= 2 || terms.is_empty() {
-            "literal"
-        } else {
-            "fts"
-        }
-        .to_owned();
+        let short_query = input.query.chars().count() <= 2 || terms.is_empty();
+        let mut mode = if short_query { "literal_key" } else { "fts" }.to_owned();
         let mut offset = 0i64;
         let mut after = String::new();
         if let Some(raw) = &input.cursor {
@@ -405,9 +383,12 @@ impl Service {
                 .filter(|offset| *offset >= 0)
                 .ok_or_else(|| DomainError::invalid("cursor 位置必须为非负 64 位整数"))?;
             after = util::text(&c, "after");
-            if !matches!(mode.as_str(), "literal" | "fts" | "fts_broad")
+            if !matches!(
+                mode.as_str(),
+                "literal_key" | "literal" | "fts" | "fts_broad"
+            ) || (mode == "literal_key" && !short_query)
                 || (mode == "fts_broad" && terms.len() < 2)
-                || (mode != "literal" && terms.is_empty())
+                || (matches!(mode.as_str(), "fts" | "fts_broad") && short_query)
             {
                 return Err(DomainError::invalid("cursor 模式或位置无效"));
             }
@@ -417,11 +398,39 @@ impl Service {
         };
         let wanted = input.limit as usize + 1;
         let mut results = Vec::new();
+        let mut body_bytes = 0;
+        let mut append =
+            |hit: &Hit, cursor: Option<&str>, method, scanned, capped| -> Result<bool> {
+                let result = render(
+                    hit,
+                    &input.query,
+                    method,
+                    &input.scope.conditions,
+                    requested_path.as_deref(),
+                )?;
+                // Only the envelope (including cursor) changes for previously accepted hits.
+                let bytes =
+                    body_bytes + util::payload_bytes(&result)? + usize::from(!results.is_empty());
+                let envelope = response(&[], cursor, method, scanned, capped);
+                if bytes + util::payload_bytes(&envelope)? > input.byte_budget as usize {
+                    if results.is_empty() {
+                        util::budget(
+                            response(&[result], cursor, method, scanned, capped),
+                            input.byte_budget,
+                            Some(hit.entity.clone()),
+                        )?;
+                    }
+                    return Ok(false);
+                }
+                body_bytes = bytes;
+                results.push(result);
+                Ok(true)
+            };
         let mut next = None;
         let mut scanned = 0usize;
         let mut capped = false;
         let mut method = "literal";
-        if mode != "literal" {
+        if matches!(mode.as_str(), "fts" | "fts_broad") {
             let strict = terms.join(" AND ");
             let fts_page = |broad: bool, take: usize, skip: i64| -> Result<Vec<_>> {
                 let stage = if broad { "fts_broad" } else { "fts" };
@@ -491,44 +500,45 @@ impl Service {
                             page_cursor(next_stage, if next_stage == stage { *pos } else { 0 }, "")
                         })
                         .transpose()?;
-                    results.push(render(
-                        hit,
-                        &input.query,
-                        method,
-                        &input.scope.conditions,
-                        requested_path.as_deref(),
-                    )?);
-                    if let Err(e) = util::budget(
-                        response(&results, candidate.as_deref(), method, 0, false),
-                        input.byte_budget,
-                        Some(hit.entity.clone()),
-                    ) {
-                        results.pop();
-                        if results.is_empty() {
-                            return Err(e);
-                        }
+                    if !append(hit, candidate.as_deref(), method, 0, false)? {
                         break;
                     }
                     next = candidate;
                 }
             }
         }
-        if mode == "literal" {
-            if input.cursor.is_some() && input.query.chars().count() > 2 && !terms.is_empty() {
+        if matches!(mode.as_str(), "literal_key" | "literal") {
+            if !short_query {
                 method = "literal_fallback";
             }
-            let sql = format!(
-                "WITH {EXACT_ATTEMPTS} SELECT {LITERAL_COLUMNS} FROM search_documents d WHERE {FILTER} AND {ATTEMPT_REPRESENTATIVE} AND d.doc_id>:after ORDER BY d.doc_id LIMIT :window"
-            );
+            // Exact keys can span scopes. A key cursor must not skip earlier body hits.
             let mut matches = Vec::new();
+            if mode == "literal_key" {
+                let sql = format!(
+                    // Without a key hint SQLite may scan the entire project in doc_id order.
+                    "SELECT d.doc_id FROM search_documents d INDEXED BY search_key_idx WHERE {FILTER} AND d.key=:query_lower AND d.doc_id>:after ORDER BY d.doc_id LIMIT :limit"
+                );
+                let mut stmt = tx.prepare(&sql)?;
+                matches = stmt.query_map(rusqlite::named_params! {
+                    ":project":a.project, ":kind":kind, ":inactive":input.scope.include_inactive,
+                    ":workspace":workspace, ":task":input.scope.task_id.as_ref().map(|t|&t.0),
+                    ":path":requested_path, ":conditions":conditions, ":query_lower":query_lower,
+                    ":after":after, ":limit":wanted as i64,
+                }, |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                after.clear();
+            }
+            let key_count = matches.len();
+            let sql = format!(
+                "WITH {EXACT_ATTEMPTS} SELECT {LITERAL_COLUMNS} FROM search_documents d WHERE {FILTER} AND {ATTEMPT_REPRESENTATIVE} AND d.key IS NOT :query_lower AND d.doc_id>:after ORDER BY d.doc_id LIMIT :window"
+            );
             let mut last_scanned = after;
             let mut stmt = tx.prepare(&sql)?;
-            'windows: loop {
+            'windows: while matches.len() < wanted {
                 let mut rows = stmt.query(rusqlite::named_params! {
                     ":project":a.project, ":kind":kind, ":inactive":input.scope.include_inactive,
                     ":workspace":workspace, ":task":input.scope.task_id.as_ref().map(|t|&t.0),
                     ":path":requested_path, ":conditions":conditions, ":after":last_scanned,
-                    ":query":input.query, ":window":LITERAL_WINDOW as i64 + 1,
+                    ":query":input.query, ":query_lower":query_lower, ":window":LITERAL_WINDOW as i64 + 1,
                 })?;
                 let mut window_scanned = 0;
                 while let Some(candidate) = rows.next()? {
@@ -543,11 +553,10 @@ impl Service {
                     window_scanned += 1;
                     let id: String = candidate.get(0)?;
                     let entity: String = candidate.get(1)?;
-                    let key: Option<String> = candidate.get(2)?;
-                    let text: String = candidate.get(3)?;
-                    let conditions_text: String = candidate.get(4)?;
-                    let tags: Option<String> = candidate.get(5)?;
-                    let paths: Vec<String> = serde_json::from_str(&candidate.get::<_, String>(6)?)?;
+                    let text: String = candidate.get(2)?;
+                    let conditions_text: String = candidate.get(3)?;
+                    let tags: Option<String> = candidate.get(4)?;
+                    let paths: Vec<String> = serde_json::from_str(&candidate.get::<_, String>(5)?)?;
                     last_scanned.clone_from(&id);
                     if text.to_lowercase().contains(&query_lower)
                         || literal_array_contains(&conditions_text, &query_lower)?
@@ -558,7 +567,6 @@ impl Service {
                             .unwrap_or(false)
                         || id == input.query
                         || entity == input.query
-                        || key.as_deref() == Some(query_lower.as_str())
                         || paths
                             .iter()
                             .any(|p| p == &input.query || query_path.as_ref() == Some(p))
@@ -579,41 +587,29 @@ impl Service {
             );
             let mut full_stmt = tx.prepare(&full_sql)?;
             for (index, id) in matches.iter().take(input.limit as usize).enumerate() {
-                let hit = full_stmt.query_row(params![a.project, id], row)?;
-                results.push(render(
-                    &hit,
-                    &input.query,
-                    method,
-                    &input.scope.conditions,
-                    requested_path.as_deref(),
-                )?);
-                let candidate = if index + 1 < matches.len() {
-                    Some(page_cursor("literal", 0, id)?)
+                let candidate = if index + 1 < key_count {
+                    Some(page_cursor("literal_key", 0, id)?)
+                } else if index + 1 < matches.len() {
+                    let after = if index < key_count { "" } else { id };
+                    Some(page_cursor("literal", 0, after)?)
                 } else if capped {
                     Some(page_cursor("literal", 0, &last_scanned)?)
                 } else {
                     None
                 };
-                if let Err(error) = util::budget(
-                    response(&results, candidate.as_deref(), method, scanned, capped),
-                    input.byte_budget,
-                    Some(hit.entity.clone()),
-                ) {
-                    results.pop();
-                    if results.is_empty() {
-                        return Err(error);
-                    }
+                let hit = full_stmt.query_row(params![a.project, id], row)?;
+                if !append(&hit, candidate.as_deref(), method, scanned, capped)? {
                     break;
                 }
                 next = candidate;
             }
         }
+        tx.commit()?;
         let output = util::budget(
             response(&results, next.as_deref(), method, scanned, capped),
             input.byte_budget,
             None,
         )?;
-        tx.commit()?;
         util::json(&output)
     }
 }

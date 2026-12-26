@@ -59,22 +59,7 @@ fn scope(conn: &Connection, a: &Access, mut s: KnowledgeScope) -> Result<String>
         }
     }
     if let Some(path) = &mut s.path_prefix {
-        let replaced = path.0.replace('\\', "/");
-        let p = std::path::Path::new(&replaced);
-        if p.is_absolute()
-            || p.components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(DomainError::invalid("scope.path_prefix 必须项目内相对路径"));
-        }
-        path.0 = p
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        if path.0.is_empty() {
-            return Err(DomainError::invalid("scope.path_prefix 不能为空路径"));
-        }
+        path.0 = crate::search::normalized_path(&path.0)?;
     }
     s.conditions.sort_by(|a, b| a.0.cmp(&b.0));
     s.conditions.dedup_by(|a, b| a.0 == b.0);

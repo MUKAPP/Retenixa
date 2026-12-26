@@ -317,7 +317,7 @@ pub struct MemorySearchInput {
     #[schemars(range(min = 1, max = 50))]
     pub limit: u32,
     pub context_id: Identifier,
-    /// 普通文本。先匹配去停用词后的全部词，再用部分匹配补齐；短词和无 FTS 命中时扫描字面文本。
+    /// 普通文本。先匹配去停用词后的全部词，再用部分匹配补齐；短词先查精确 key 再扫描其他记录；无 FTS 或精确命中时退回字面扫描。
     #[schemars(length(min = 1, max = 4096))]
     pub query: String,
     pub kind: SearchKind,

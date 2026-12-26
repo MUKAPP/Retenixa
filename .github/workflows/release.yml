@@ -18,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -127,6 +128,20 @@ jobs:
           NODE
       - name: Pack DSH adapter
         run: npm pack ./adapters/dsh --ignore-scripts --pack-destination artifacts
+      - name: Prepare release notes
+        shell: bash
+        run: |
+          notes=$(git tag --list "$GITHUB_REF_NAME" --format='%(if:equals=tag)%(objecttype)%(then)%(contents:body)%(end)')
+          if [[ -z "$notes" ]]; then
+            previous=$(git tag --merged HEAD --sort=-version:refname | awk -v tag="$GITHUB_REF_NAME" '
+              $0 == tag { current = 1; next }
+              current && /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }
+            ')
+            notes=$(git log --no-merges --format='- %s' "${previous:+$previous..}HEAD")
+          fi
+          if [[ -n "$notes" ]]; then
+            printf '## 更新内容\n\n%s\n\n' "$notes"
+          fi > artifacts/release-notes.md
       - name: Write asset checksums
         shell: bash
         run: |
@@ -180,4 +195,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" artifacts/*.zip "artifacts/retenixa-dsh-adapter-${GITHUB_REF_NAME#v}.tgz" artifacts/SHA256SUMS \
-            --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+            --verify-tag --generate-notes --notes-file artifacts/release-notes.md --repo "$GITHUB_REPOSITORY"

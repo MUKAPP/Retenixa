@@ -111,6 +111,16 @@ node scripts/verify-core.mjs . D:/Build/retenixa.exe
 3. 发布任务检查格式、警告与脚本语法，测试并构建 Windows x64 核心，打 ZIP 后重新解包，用其中的二进制执行现有 stdio 探针、跨进程验收，以及查看器页面／主题资源与能力鉴权 smoke，再打包 DSH 插件 `.tgz`。全部 Actions 固定到提交 SHA；产物生成 `SHA256SUMS`，发布任务下载后先校验。GitHub Release 上传 ZIP、TGZ 和校验和，npm 仅发布同一份 TGZ。
 4. npm 与 GitHub 发布任务相互独立。单个任务失败时使用 Actions 的 **Re-run failed jobs**，复用原 build 的 artifact-id；不要重跑已成功的发布任务或强行重发同一 npm 版本。若产物超过 7 天保留期，先核对两端已发布状态，再按新版本重新构建发布。
 
+### GitHub Release 更新内容
+
+Release 顶部的「更新内容」默认列出自上一稳定版以来的非合并提交标题，首版列出全部非合并提交。上一版取当前提交历史中版本号低于本次的最高 `vX.Y.Z` 标签。GitHub 自动生成的发布说明保留在下方。
+
+如需手写更新内容，在附注标签的标题后空一行填写 Markdown 正文，正文会替代提交列表。例如，提交版本变更后，将 `X.Y.Z` 换成实际插件版本，在本地创建标签：
+
+```bash
+git tag -a vX.Y.Z -m "Release X.Y.Z" -m "- 修复并发启动时的数据库初始化问题。"
+```
+
 ### npm Trusted Publishing 首次接入
 
 1. 获取 npm `retenixa` 组织的发布权限。包尚未创建时，先由有权限的账号手动发布一次实际插件包（可直接使用首个 GitHub Release 中的 `.tgz`）：

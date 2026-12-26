@@ -41,7 +41,6 @@ impl ReadStore {
             root: std::fs::canonicalize(root)?,
             _gate: Arc::new(gate),
         };
-        store.connect()?;
         Ok(Some(store))
     }
     pub fn connect(&self) -> Result<Connection> {
@@ -737,8 +736,12 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         clauses.push("?5=''");
     }
     let conditions = clauses.join(" AND ");
+    let indexed_checkpoint_recent =
+        recent_mode && query.kind == "checkpoints" && !query.project_id.is_empty();
     let sort_at = if query.kind == "evidence" {
         "coalesce(utc_sort_key(saved_at),'')"
+    } else if indexed_checkpoint_recent {
+        "saved_at"
     } else {
         "coalesce(saved_at,'')"
     };
@@ -749,7 +752,34 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         "project_id,id,revision,order_id,sort_at,bounded_text(title,1,240) AS title,preview,'' AS match_source,status,workspace_id,parent_id,saved_at"
     };
 
-    let mut items = if recent_mode {
+    let mut items = if indexed_checkpoint_recent {
+        let sql = format!(
+            "WITH source AS ({base}), records AS (\
+                SELECT *, id AS order_id, {sort_at} AS sort_at FROM source\
+            ) \
+            SELECT {projection} \
+            FROM records \
+            WHERE {conditions} \
+              AND (?6=0 OR sort_at<?7 OR (sort_at=?7 AND order_id>?8)) \
+            ORDER BY sort_at DESC, order_id ASC \
+            LIMIT ?9"
+        );
+        rows(
+            conn,
+            &sql,
+            params![
+                query.project_id,
+                query.q,
+                query.status,
+                query.workspace_id,
+                query.parent_id,
+                has_cursor,
+                after_at,
+                after_id,
+                (limit + 1) as i64,
+            ],
+        )?
+    } else if recent_mode {
         let sql = format!(
             "WITH source AS ({base}), records AS (\
                 SELECT *, id AS order_id, {sort_at} AS sort_at FROM source\

@@ -870,6 +870,8 @@ async function loadRecords(reset = false) {
   const controller = listController;
   const signal = controller.signal;
   setLoading($('more'), true);
+  $('more').textContent = '加载更多';
+  $('records').querySelector('.records-load-error')?.remove();
   if (reset) {
     $('list-progress').hidden = false;
     $('records').classList.add('is-loading');
@@ -918,10 +920,16 @@ async function loadRecords(reset = false) {
     markSelected();
   } catch (e) {
     if (e.name !== 'AbortError') {
-      message($('records'), e.message, true);
-      $('more').hidden = true;
-      $('count').textContent = '';
-      activeListKey = '';
+      if (reset) {
+        message($('records'), e.message, true);
+        $('more').hidden = true;
+        $('count').textContent = '';
+        activeListKey = '';
+      } else {
+        $('records').append(el('p', 'notice error records-load-error', e.message));
+        $('more').textContent = '重试';
+        $('more').hidden = false;
+      }
     }
   } finally {
     if (!signal.aborted) {

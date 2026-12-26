@@ -4,7 +4,7 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 
 | 项目 | 说明 |
 | --- | --- |
-| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.15` |
+| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.16` |
 | DSH 兼容范围 | `>=0.3.0-rc.1 <0.4.0-0` |
 | 已验收 DSH 版本 | `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`（官方隔离 SDK） |
 | Node.js 要求 | `^24.22.3 || >=26.13.1`（与 DSH 一致） |
@@ -32,7 +32,7 @@ npm --prefix ./adapters/dsh install --legacy-peer-deps --ignore-scripts --no-pac
 
 ```bash
 # 安装从 GitHub Releases 下载的 .tgz（Web 版将 desktop 替换为 web 或对应 profile 名）
-dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.15.tgz
+dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.16.tgz
 
 # 或直接安装本地源码目录（支持绝对路径或 file: 前缀）
 dsh plugin --profile desktop add ./adapters/dsh

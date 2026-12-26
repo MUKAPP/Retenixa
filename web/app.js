@@ -169,6 +169,10 @@ const ENUM_FIELDS = new Set(['state', 'status', 'source_kind', 'selection', 'con
 const TIME_FIELDS = new Set(['observed_at', 'created_at']);
 
 const projectNames = new Map();
+const projectButtons = new Map();
+const recordButtons = new Map();
+let selectedProject;
+let selectedRecord;
 let state = readRoute();
 let listController;
 let detailController;
@@ -570,12 +574,16 @@ async function loadProjects(reset = true) {
   setLoading($('more-projects'), true);
   try {
     const page = await api('projects', { q: searchVal, limit: 50, cursor: projectCursor }, signal);
-    if (reset) $('projects').replaceChildren();
+    if (reset) {
+      projectButtons.clear();
+      $('projects').replaceChildren();
+    }
     if (reset && !searchVal) {
       multipleProjects = page.items.length > 1 || Boolean(page.has_more);
     }
     for (const p of page.items) {
       projectNames.set(p.id, p.name);
+      if (projectButtons.has(p.id)) continue;
       const b = button(
         '',
         () => {
@@ -585,6 +593,7 @@ async function loadProjects(reset = true) {
         'project',
       );
       b.dataset.project = p.id;
+      projectButtons.set(p.id, b);
       b.title = p.location || p.id;
       b.append(
         el('strong', '', p.name),
@@ -601,6 +610,8 @@ async function loadProjects(reset = true) {
     markSelected();
   } catch (e) {
     if (e.name !== 'AbortError') {
+      projectButtons.clear();
+      selectedProject = null;
       message($('projects'), e.message, true);
       $('more-projects').hidden = true;
     }
@@ -620,19 +631,23 @@ function syncProjectStatsActive() {
   }
 }
 
+function selectButton(previous, next) {
+  if (previous !== next) {
+    previous?.classList.remove('selected');
+    previous?.removeAttribute('aria-current');
+    next?.classList.add('selected');
+    next?.setAttribute('aria-current', 'true');
+  }
+  return next;
+}
+
 function markSelected() {
-  $('all-projects').classList.toggle('selected', !state.project);
-  $('all-projects').setAttribute('aria-current', String(!state.project));
-  for (const b of document.querySelectorAll('[data-project]')) {
-    const selected = b.dataset.project === state.project;
-    b.classList.toggle('selected', selected);
-    b.setAttribute('aria-current', String(selected));
-  }
-  for (const b of document.querySelectorAll('[data-record]')) {
-    const selected = b.dataset.record === `${state.recordProject}:${state.id}:${state.revision}`;
-    b.classList.toggle('selected', selected);
-    b.setAttribute('aria-current', String(selected));
-  }
+  const all = $('all-projects');
+  all.classList.toggle('selected', !state.project);
+  all.setAttribute('aria-current', String(!state.project));
+  selectedProject = selectButton(selectedProject, projectButtons.get(state.project));
+  const key = `${state.recordProject}:${state.id}:${state.revision}`;
+  selectedRecord = selectButton(selectedRecord, recordButtons.get(key));
   syncProjectStatsActive();
 }
 
@@ -892,9 +907,15 @@ async function loadRecords(reset = false) {
       },
       signal,
     );
-    if (reset) $('records').replaceChildren();
+    if (reset) {
+      recordButtons.clear();
+      $('records').replaceChildren();
+    }
     for (const item of page.items) {
-      $('records').append(recordElement(item));
+      const row = recordElement(item);
+      if (recordButtons.has(row.dataset.record)) continue;
+      recordButtons.set(row.dataset.record, row);
+      $('records').append(row);
     }
     if (reset && !page.items.length) {
       const box = el('div', 'empty');
@@ -911,7 +932,7 @@ async function loadRecords(reset = false) {
     }
     nextCursor = page.next_cursor;
     $('more').hidden = !page.has_more;
-    const shown = $('records').querySelectorAll('.record').length;
+    const shown = recordButtons.size;
     const prefix = state.q ? '匹配 ' : `${KINDS[state.kind]} · `;
     $('count').textContent = `${prefix}${shown} 条${page.has_more ? ' · 还有更多' : ''}`;
     if (reset && !state.id) {
@@ -921,6 +942,8 @@ async function loadRecords(reset = false) {
   } catch (e) {
     if (e.name !== 'AbortError') {
       if (reset) {
+        recordButtons.clear();
+        selectedRecord = null;
         message($('records'), e.message, true);
         $('more').hidden = true;
         $('count').textContent = '';
@@ -958,7 +981,7 @@ async function route(force = false) {
     nextCursor = null;
     $('more').hidden = true;
     $('count').textContent = '读取中…';
-    if (!$('records').querySelector('.record')) {
+    if (!recordButtons.size) {
       $('records').replaceChildren(el('div', 'empty', '正在读取记忆…'));
     }
     if (needProjectMeta) {
@@ -996,7 +1019,6 @@ async function route(force = false) {
     $('detail').classList.remove('is-loading');
     renderDetail(item, signal);
     detailHasContent = true;
-    markSelected();
     $('detail').scrollTop = 0;
   } catch (e) {
     if (e.name !== 'AbortError') {
@@ -2034,6 +2056,9 @@ async function refresh() {
         $('global-message'),
         '此数据目录尚无记忆数据库。请确认数据目录路径后点击刷新。',
       );
+      projectButtons.clear();
+      recordButtons.clear();
+      selectedProject = selectedRecord = null;
       $('projects').replaceChildren();
       $('records').replaceChildren();
       $('detail').replaceChildren();
@@ -2133,17 +2158,15 @@ function setupSplitter() {
 }
 
 function stepRecordSelection(delta) {
-  const buttons = [...$('records').querySelectorAll('.record')];
-  if (!buttons.length) return;
-  const currentIdx = buttons.findIndex((b) => b.classList.contains('selected'));
-  let nextIdx;
-  if (currentIdx === -1) {
-    nextIdx = delta > 0 ? 0 : buttons.length - 1;
+  const list = $('records');
+  let target;
+  if (selectedRecord) {
+    target = delta > 0 ? selectedRecord.nextElementSibling : selectedRecord.previousElementSibling;
   } else {
-    nextIdx = Math.max(0, Math.min(buttons.length - 1, currentIdx + delta));
+    target = delta > 0 ? list.firstElementChild : list.lastElementChild;
+    if (target?.classList.contains('records-load-error')) target = target.previousElementSibling;
   }
-  if (nextIdx === currentIdx && currentIdx !== -1) return;
-  const target = buttons[nextIdx];
+  if (!target?.classList.contains('record')) return;
   target.click();
   target.scrollIntoView({ block: 'nearest', behavior: 'auto' });
 }

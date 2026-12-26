@@ -710,11 +710,7 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
         None
     };
     let after_at = exact_after.as_deref().unwrap_or(after_at);
-    let mut clauses = vec![if searching {
-        "instr(lower(search_text), lower(?2)) > 0"
-    } else {
-        "?2=''"
-    }];
+    let mut clauses = Vec::new();
     if !query.project_id.is_empty() {
         clauses.push("project_id=?1");
     } else {
@@ -745,11 +741,18 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
     } else {
         "coalesce(saved_at,'')"
     };
-    // Locate the literal match in SQLite; transfer only its bounded nearby window to Rust.
+    // The correlated constant-row subquery evaluates the search body once per hit window.
+    // It remains bounded to one row, so large JSON bodies are never materialized for the list.
     let projection = if searching {
-        "project_id,id,revision,order_id,sort_at,bounded_text(title,1,240) AS title,bounded_text(preview,1,240) AS preview,bounded_text(search_text,max(1,instr(lower(search_text),lower(?2))-80),max(200,length(CAST(?2 AS BLOB))+160)) AS match_source,status,workspace_id,parent_id,saved_at"
+        "project_id,id,revision,order_id,sort_at,bounded_text(title,1,240) AS title,bounded_text(preview,1,240) AS preview,(SELECT bounded_text(body,max(1,instr(lower(body),lower(?2))-80),max(200,length(CAST(?2 AS BLOB))+160)) FROM (SELECT search_text AS body)) AS match_source,status,workspace_id,parent_id,saved_at"
     } else {
         "project_id,id,revision,order_id,sort_at,bounded_text(title,1,240) AS title,preview,'' AS match_source,status,workspace_id,parent_id,saved_at"
+    };
+
+    let search_condition = if searching {
+        "instr(lower(search_text),lower(?2))>0"
+    } else {
+        "?2=''"
     };
 
     let mut items = if indexed_checkpoint_recent {
@@ -761,6 +764,7 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
             FROM records \
             WHERE {conditions} \
               AND (?6=0 OR sort_at<?7 OR (sort_at=?7 AND order_id>?8)) \
+              AND {search_condition} \
             ORDER BY sort_at DESC, order_id ASC \
             LIMIT ?9"
         );
@@ -788,6 +792,7 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
             FROM records \
             WHERE {conditions} \
               AND (?6=0 OR sort_at<?7 OR (sort_at=?7 AND project_id>?8) OR (sort_at=?7 AND project_id=?8 AND order_id>?9) OR (sort_at=?7 AND project_id=?8 AND order_id=?9 AND revision<?10)) \
+              AND {search_condition} \
             ORDER BY sort_at DESC, project_id ASC, order_id ASC, revision DESC \
             LIMIT ?11"
         );
@@ -817,6 +822,7 @@ pub(crate) fn records(conn: &Connection, query: &ListQuery) -> Result<Value> {
             FROM records \
             WHERE {conditions} \
               AND (?6=0 OR project_id>?7 OR (project_id=?7 AND order_id>?8) OR (project_id=?7 AND order_id=?8 AND revision<?9)) \
+              AND {search_condition} \
             ORDER BY project_id ASC, order_id ASC, revision DESC \
             LIMIT ?10"
         );

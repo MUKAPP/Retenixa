@@ -45,10 +45,8 @@ export async function apply(ctx, config) {
     if (mounted) { await mounted.dispose(); mounted = undefined; }
     accepted = signature;
     if (!values.command || !values.dataDir) return;
-    mounted = ctx.plugin({
-      name: 'retenixa-session-tools',
-      inject: adapterInject,
-      async apply(scope) { await install(scope, values, requireHost); },
+    mounted = ctx.inject(adapterInject, async function retenixaSessionTools(scope) {
+      await install(scope, values, requireHost);
     });
     await mounted;
   }

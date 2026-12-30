@@ -4,9 +4,9 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 
 | 项目 | 说明 |
 | --- | --- |
-| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.16` |
-| DSH 兼容范围 | `>=0.3.0-rc.1 <0.4.0-0` |
-| 已验收 DSH 版本 | `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`（官方隔离 SDK） |
+| 插件包名与版本 | `@retenixa/dsh-adapter` `0.1.17` |
+| DSH 兼容范围 | `0.3.x`（从 `0.3.0-rc.1` 起）、`0.4.x`（从 `0.4.0-alpha.1` 起，含 `0.4.1-alpha.1`） |
+| 已验收 DSH 版本 | `0.3.0-rc.1` 至 `rc.5`、`0.4.0-alpha.1` 至 `alpha.3`、`0.4.0-rc.1` 至 `rc.2`、`0.4.1-alpha.1`（官方隔离 SDK） |
 | Node.js 要求 | `^24.22.3 || >=26.13.1`（与 DSH 一致） |
 | 所需 Retenixa 核心版本 | `0.1.2`（提供只读 `locate` 命令与受控 Git 探测；同时包含 Web 查看器） |
 
@@ -17,6 +17,8 @@ DeepSeek Harness（DSH）的 Retenixa 适配插件，提供持久工作流绑定
 本插件**不内嵌**核心可执行文件，请先从 [GitHub Releases](https://github.com/MUKAPP/Retenixa/releases) 下载 Windows 核心压缩包，或从仓库源码构建 `retenixa.exe`。
 
 ### 2. 通过 DSH 原生方式安装插件
+
+升级到 DSH `0.4.x` 时，请使用 `0.1.17` 或更新的适配器，或直接链接本目录。旧包若声明 `dsh <0.4.0-0`，会在加载前被宿主拒绝。
 
 DSH 支持通过原生 **CLI** 或 **GUI** 安装 `.tgz` 压缩包或本地包目录。安装 `.tgz` 时，DSH 的包管理器会安装随包声明的依赖；安装本地目录时，DSH 只链接该目录（`link:`）。选用本地目录时，先在仓库根目录运行：
 
@@ -32,7 +34,7 @@ npm --prefix ./adapters/dsh install --legacy-peer-deps --ignore-scripts --no-pac
 
 ```bash
 # 安装从 GitHub Releases 下载的 .tgz（Web 版将 desktop 替换为 web 或对应 profile 名）
-dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.16.tgz
+dsh plugin --profile desktop add ./retenixa-dsh-adapter-0.1.17.tgz
 
 # 或直接安装本地源码目录（支持绝对路径或 file: 前缀）
 dsh plugin --profile desktop add ./adapters/dsh
@@ -109,9 +111,10 @@ npm pack ./adapters/dsh --ignore-scripts --pack-destination ./target/packages
 
 ## 宿主依赖与运行边界
 
-- **Peer 依赖**：宿主需提供 DSH `0.3.0-rc.1` 或更新的 `0.3.x`、Cordis `~4.2.0` 与 Schemastery `~3.20.0`，以及 `agents`、`tools` / native registry、`workingDirectory`、`sessionData`、`systemPrompt`、持久会话及 `storageDomain` 后端；`@modelcontextprotocol/client` 与 `zod` 随包安装。
+- **Peer 依赖**：使用对应 DSH 发行版提供的 Cordis（4.2 / 4.3）和 Schemastery（3.20 / 3.21），具体预发布版本范围见 [package.json](package.json)。宿主需提供 `agents`、`tools`、`workingDirectory`、`sessionData`、`systemPrompt`、持久会话及 `storageDomain` 后端；`@modelcontextprotocol/client` 与 `zod` 随包安装。
 - **客户端依赖**：使用宿主共享的 React 19。`dsh.client.inject` 声明语言服务、工具调用视图、设置、插件管理、侧栏、布局、UI primitives 与主题插件。查看器通过 Slot 标准 `useTheme` 钩子的 `active.colorScheme` 同步明暗主题。
-- **升级边界**：最低 DSH 版本为 `0.3.0-rc.1`。私有调用索引使用 `sessionData`，保留原状态键 `retenixa-call-index`、状态版本与双域持久格式。`0.3.0-rc.2` 与 `0.3.0-rc.3` 的升级指南涉及自动电脑操作配置、内置技能与原生构建清理，以及 `0.3.0-rc.3` 内置 `chat` 预设的工具白名单（`dsh-tool-registry-native` 仅保留 `web_search` 与 `web_fetch` 并省略工作目录提示，使用 Retenixa 请选用 `standard` / `ptc` 等预设）；`0.3.0-rc.3` 使用的 Cordis `4.2.1` 与 Schemastery `3.20.1` 仍满足现有 `~4.2.0` / `~3.20.0` 范围，现有版本声明已包含 `rc.2` 与 `rc.3`，无需提高最低版本、改动插件代码或迁移插件数据。
+- **工具可见性**：选择允许调用插件工具的会话模式或预设。部分版本的 `chat` 预设只开放网页搜索与抓取；若已启用插件但看不到 Retenixa 工具，请先检查预设的工具白名单。
+- **从 0.3 升级到 0.4**：插件按会话读取 `workingDirectory`，不以 Workspace 标识推断目录。`sessionData` 中的 `retenixa-call-index` 及两个持久域的名称和格式不变，无需迁移插件数据。
 - **故障策略**：核心服务不可用时，工具调用直接报错，不会退回本地缓存或静默写入其他位置。
 
 ## 验收与测试
@@ -148,13 +151,13 @@ console.log(report.status, report.dshVersion, report.root);
 NODE
 ```
 
-隔离宿主需提供同版本官方模块：`dsh-session-store`、`dsh-session-data-persisted`、`dsh-session-projection`、`dsh-agent`、`dsh-llm`、`dsh-system-prompt`、`dsh-tools`、`dsh-tool-registry-native`、`dsh-session-persistence-jsonl`、`dsh-storage`、`dsh-storage-json`、`dsh-storage-domain`、`dsh-agent-loop` 及 `package.json` 声明的依赖。直接挂载的是 `dsh-session-store` 和 `dsh-session-data-persisted`；`dsh-session` 在新版中是库，不再作为宿主插件挂载。`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 均已在 Node.js `24.22.3` 下通过上述隔离验收，确认重启续接同一 workflow、`generation` 从 1 推进到 2、响应丢失后按原请求 ID 确认提交且任务不重复、未知外部操作保留。
+隔离宿主需提供同版本官方模块：`dsh-session-store`、`dsh-session-data-persisted`、`dsh-session-projection`、`dsh-agent`、`dsh-llm`、`dsh-system-prompt`、`dsh-tools`、`dsh-tool-registry-native`、`dsh-session-persistence-jsonl`、`dsh-storage`、`dsh-storage-json`、`dsh-storage-domain`、`dsh-agent-loop` 及 `package.json` 声明的依赖。直接挂载的是 `dsh-session-store` 和 `dsh-session-data-persisted`；`dsh-session` 在新版中是库，不再作为宿主插件挂载。上表列出的版本均已在 Node.js `24.22.3` 下通过上述隔离验收，确认重启续接同一 workflow、`generation` 从 1 推进到 2、响应丢失后按原请求 ID 确认提交且任务不重复、未知外部操作保留。
 
 > 注：验收使用嵌入式显式目录（`config.workspacePath`），真实 GUI 场景下则使用宿主 `workingDirectory` 服务。通过时 `report` 返回 `status: passed`、`dshVersion`、同 session 的两次 `generation` 及保留的未知外部操作。
 
 ### 跨客户端交接验收（`verify-handoff.mjs`）
 
-[scripts/verify-handoff.mjs](../../scripts/verify-handoff.mjs) 导出 `verifyHandoff`，在 `verifyDsh` 基础上追加 Codex 客户端交接验收；需提供本机 `codex` 可执行文件路径。该脚本同样沿用旧版宿主引导，运行于 DSH `0.3.x` 时需先按上节调整其所调用的 `verifyDsh` 引导。
+[scripts/verify-handoff.mjs](../../scripts/verify-handoff.mjs) 导出 `verifyHandoff`，在 `verifyDsh` 基础上追加 Codex 客户端交接验收；需提供本机 `codex` 可执行文件路径。该脚本同样沿用旧版宿主引导，运行于 DSH `0.3.x` 或 `0.4.x` 时需先按上节调整其所调用的 `verifyDsh` 引导。
 
 ## 实现说明（开发者参考）
 

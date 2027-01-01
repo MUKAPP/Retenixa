@@ -35,3 +35,4 @@
 - `cargo build --locked`：构建 debug 二进制至 `target/debug/`（改 `src/` 或 `web/` 后跑 `scripts/` 前必做）。
 - `node --check <file>`：检查改动的 `adapters/dsh/*.js`、`web/*.js`、`scripts/*.mjs`（需 Node.js，无副作用）。
 - `node scripts/verify-core.mjs .`：跨进程 stdio 验收（需 Node.js 与已构建二进制，在 `target/` 创建临时目录并启动子进程）。
+- DSH 0.3 / 0.4 隔离验收：按 [插件验收说明](adapters/dsh/README.md#验收与测试) 在内存中适配 `scripts/verify-dsh.mjs` 的旧宿主引导。脚本直接调用 `index.js`，不覆盖 `plugin.js` 的配置更新、卸载或 `workingDirectory` 绑定。

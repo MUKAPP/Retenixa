@@ -27,7 +27,7 @@ export const Config = z.object({
 export const usage = '在下方设置 Retenixa 可执行文件；数据目录默认使用当前平台的用户数据目录，需要共享记忆时与其他客户端保持一致。项目目录自动跟随各会话的当前工作目录，无需填写工作区路径。保存后重新连接已打开的会话，同时可供左侧栏 Retenixa 查看器使用；同一作用域只保留一份 Retenixa 接入。';
 export async function apply(ctx, config) {
   const requireHost = createRequire(import.meta.url);
-  let mounted, accepted, disposed = false, serial = Promise.resolve();
+  let unmount, accepted, disposed = false, serial = Promise.resolve();
   const readValues = () => ({
     command: config.command.get() ?? '',
     dataDir: config.dataDir.get() ?? '',
@@ -42,13 +42,29 @@ export async function apply(ctx, config) {
     const values = readValues();
     const signature = JSON.stringify(values);
     if (signature === accepted) return;
-    if (mounted) { await mounted.dispose(); mounted = undefined; }
+    if (unmount) {
+      await unmount();
+      unmount = undefined;
+    }
     accepted = signature;
-    if (!values.command || !values.dataDir) return;
-    mounted = ctx.inject(adapterInject, async function retenixaSessionTools(scope) {
-      await install(scope, values, requireHost);
-    });
-    await mounted;
+    // 等待旧工具释放期间，父作用域可能已经开始卸载。
+    if (disposed || ctx.fiber.isLive === false || !values.command || !values.dataDir) return;
+    let ready;
+    try {
+      // 旧版 inject 先写注册表再检查卸载状态，让父 effect 在注入前检查。
+      unmount = ctx.effect(() => {
+        const child = ctx.inject(adapterInject, async function retenixaSessionTools(scope) {
+          await install(scope, values, requireHost);
+        });
+        ready = Promise.resolve(child);
+        // 逆序清理：先等安装结束，再释放子作用域。安装错误仍由 schedule 报告。
+        return [child.dispose, () => Promise.allSettled([ready])];
+      });
+    } catch (error) {
+      if (error?.code === 'INACTIVE_EFFECT') return;
+      throw error;
+    }
+    await ready;
   }
   const schedule = () => {
     serial = serial.then(reconcile).catch(error => ctx.logger.error(error));
@@ -62,7 +78,7 @@ export async function apply(ctx, config) {
     }
     schedule();
   });
-  ctx.effect(() => async () => { disposed = true; await webProxy.dispose(); await serial; if (mounted) await mounted.dispose(); });
+  ctx.effect(() => async () => { disposed = true; await webProxy.dispose(); await serial; });
   ctx.inject(['settings'], child => child.effect(() => child.settings.configure({auto: false}, ctx.fiber)));
   ctx.inject(['webServer'], webCtx => webProxy.mount(webCtx));
   await schedule();
